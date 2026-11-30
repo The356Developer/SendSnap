@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -553,33 +554,45 @@ class MainActivity : FlutterActivity() {
                 "openDocumentsUI" -> {
                     val path = call.argument<String>("path")
                         ?: (Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath + "/SendSnap")
-                    try {
-                        val opened = openDocumentsUI(path)
-                        result.success(opened)
-                    } catch (e: Exception) {
-                        result.error("DOCUMENTS_UI_ERROR", "Could not open DocumentsUI: ${e.message}", null)
-                    }
+                    Thread {
+                        try {
+                            val opened = openDocumentsUI(path)
+                            runOnUiThread { result.success(opened) }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                result.error("DOCUMENTS_UI_ERROR", "Could not open DocumentsUI: ${e.message}", null)
+                            }
+                        }
+                    }.start()
                 }
                 "openOemFileManager" -> {
                     val path = call.argument<String>("path")
                         ?: (Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath + "/SendSnap")
-                    try {
-                        val opened = openOemFileManager(path)
-                        result.success(opened)
-                    } catch (e: Exception) {
-                        result.error("OEM_FM_ERROR", "Could not open OEM file manager: ${e.message}", null)
-                    }
+                    Thread {
+                        try {
+                            val opened = openOemFileManager(path)
+                            runOnUiThread { result.success(opened) }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                result.error("OEM_FM_ERROR", "Could not open OEM file manager: ${e.message}", null)
+                            }
+                        }
+                    }.start()
                 }
                 "openFileManager" -> {
                     val path = call.argument<String>("path")
                         ?: (Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath + "/SendSnap")
                     val filePath = call.argument<String>("filePath")
-                    try {
-                        val opened = openFileManagerAtFolder(path, filePath)
-                        result.success(opened)
-                    } catch (e: Exception) {
-                        result.error("OPEN_ERROR", "Could not open file manager: ${e.message}", null)
-                    }
+                    Thread {
+                        try {
+                            val opened = openFileManagerAtFolder(path, filePath)
+                            runOnUiThread { result.success(opened) }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                result.error("OPEN_ERROR", "Could not open file manager: ${e.message}", null)
+                            }
+                        }
+                    }.start()
                 }
                 "openFile" -> {
                     val path = call.argument<String>("path")
@@ -606,6 +619,26 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     } catch (e: Exception) {
                         result.error("OPEN_ERROR", "Could not open file: ${e.message}", null)
+                    }
+                }
+                "scanFile" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "path is required", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        MediaScannerConnection.scanFile(
+                            applicationContext,
+                            arrayOf(path),
+                            null
+                        ) { _, uri ->
+                            runOnUiThread {
+                                result.success(uri?.toString())
+                            }
+                        }
+                    } catch (e: Exception) {
+                        result.error("SCAN_ERROR", "Failed to scan file: ${e.message}", null)
                     }
                 }
                 "acquireMulticastLock" -> {

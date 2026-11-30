@@ -72,10 +72,21 @@ class FileHandler {
       try {
         await sourceFile.delete();
       } catch (_) {}
+      await scanMediaFile(destFile.path);
       return destFile;
     } catch (e) {
       debugPrint('[FileHandler] moveFileToDownloads error: $e');
       return null;
+    }
+  }
+
+  /// Notifies Android's MediaScanner so newly saved files appear in MediaStore / Recent files.
+  static Future<void> scanMediaFile(String path) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<String?>('scanFile', {'path': path});
+    } catch (e) {
+      debugPrint('[FileHandler] scanMediaFile error: $e');
     }
   }
   static String formatFileSize(int bytes) {
@@ -125,9 +136,10 @@ class FileHandler {
             'path': targetPath,
             'filePath': filePath,
           });
-          if (success == true) return true;
+          return success == true;
         } catch (e) {
           debugPrint('[FileHandler] Android openFileManager error: $e');
+          return false;
         }
       } else if (Platform.isWindows) {
         try {

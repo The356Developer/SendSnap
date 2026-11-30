@@ -31,6 +31,7 @@ class AirGestureManager(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
+    private val lifecycleExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     private var handLandmarker: HandLandmarker? = null
     private var cameraProvider: ProcessCameraProvider? = null
@@ -38,6 +39,9 @@ class AirGestureManager(
 
     @Volatile
     private var isRunning = false
+
+    @Volatile
+    private var sessionToken = 0L
 
     @Volatile
     private var lastEmitTimeMs = 0L
@@ -72,6 +76,8 @@ class AirGestureManager(
 
         stop()
 
+        val token = ++sessionToken
+        isRunning = true
         frameCallback = onFrame
         errorCallback = onError
         lastEmitTimeMs = 0L
@@ -80,71 +86,93 @@ class AirGestureManager(
         val executor = Executors.newSingleThreadExecutor()
         analysisExecutor = executor
 
-        try {
-            val baseOptions = BaseOptions.builder()
-                .setModelAssetPath("hand_landmarker.task")
-                .build()
-
-            val options = HandLandmarker.HandLandmarkerOptions.builder()
-                .setBaseOptions(baseOptions)
-                .setRunningMode(RunningMode.LIVE_STREAM)
-                .setNumHands(1)
-                .setMinHandDetectionConfidence(0.5f)
-                .setMinHandPresenceConfidence(0.5f)
-                .setMinTrackingConfidence(0.5f)
-                .setResultListener { result, _ -> handleResult(result) }
-                .setErrorListener { error ->
-                    errorCallback?.invoke(error.message ?: "Hand detection error")
-                }
-                .build()
-
-            synchronized(lock) {
-                handLandmarker = HandLandmarker.createFromOptions(context, options)
+        lifecycleExecutor.execute {
+            if (!isRunning || sessionToken != token) {
+                return@execute
             }
-            isRunning = true
+            try {
+                val baseOptions = BaseOptions.builder()
+                    .setModelAssetPath("hand_landmarker.task")
+                    .build()
 
-            val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-            cameraProviderFuture.addListener({
-                if (!isRunning) return@addListener
-                try {
-                    val provider = cameraProviderFuture.get()
-                    cameraProvider = provider
+                val options = HandLandmarker.HandLandmarkerOptions.builder()
+                    .setBaseOptions(baseOptions)
+                    .setRunningMode(RunningMode.LIVE_STREAM)
+                    .setNumHands(1)
+                    .setMinHandDetectionConfidence(0.5f)
+                    .setMinHandPresenceConfidence(0.5f)
+                    .setMinTrackingConfidence(0.5f)
+                    .setResultListener { result, _ -> handleResult(result) }
+                    .setErrorListener { error ->
+                        errorCallback?.invoke(error.message ?: "Hand detection error")
+                    }
+                    .build()
 
-                    val resolutionSelector = ResolutionSelector.Builder()
-                        .setResolutionStrategy(
-                            ResolutionStrategy(
-                                Size(320, 240),
-                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                            ),
-                        )
-                        .build()
+                val createdLandmarker = HandLandmarker.createFromOptions(context, options)
 
-                    val imageAnalyzer = ImageAnalysis.Builder()
-                        .setResolutionSelector(resolutionSelector)
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                        .build()
-                        .also { analysis ->
-                            analysis.setAnalyzer(executor) { imageProxy ->
-                                processImageProxy(imageProxy)
-                            }
-                        }
-
-                    provider.unbindAll()
-                    provider.bindToLifecycle(
-                        lifecycleOwner,
-                        CameraSelector.DEFAULT_FRONT_CAMERA,
-                        imageAnalyzer,
-                    )
-                } catch (t: Throwable) {
-                    val cb = errorCallback
-                    stop()
-                    cb?.invoke(t.message ?: "Failed to start front camera")
+                if (!isRunning || sessionToken != token) {
+                    try {
+                        createdLandmarker.close()
+                    } catch (_: Exception) {}
+                    return@execute
                 }
-            }, ContextCompat.getMainExecutor(context))
-        } catch (t: Throwable) {
-            stop()
-            onError(t.message ?: "Failed to initialize HandLandmarker")
+
+                synchronized(lock) {
+                    handLandmarker?.let { old ->
+                        try {
+                            old.close()
+                        } catch (_: Exception) {}
+                    }
+                    handLandmarker = createdLandmarker
+                }
+
+                mainHandler.post {
+                    if (!isRunning || sessionToken != token) return@post
+                    val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+                    cameraProviderFuture.addListener({
+                        if (!isRunning || sessionToken != token) return@addListener
+                        try {
+                            val provider = cameraProviderFuture.get()
+                            cameraProvider = provider
+
+                            val resolutionSelector = ResolutionSelector.Builder()
+                                .setResolutionStrategy(
+                                    ResolutionStrategy(
+                                        Size(320, 240),
+                                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                    ),
+                                )
+                                .build()
+
+                            val imageAnalyzer = ImageAnalysis.Builder()
+                                .setResolutionSelector(resolutionSelector)
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                                .build()
+                                .also { analysis ->
+                                    analysis.setAnalyzer(executor) { imageProxy ->
+                                        processImageProxy(imageProxy)
+                                    }
+                                }
+
+                            provider.unbindAll()
+                            provider.bindToLifecycle(
+                                lifecycleOwner,
+                                CameraSelector.DEFAULT_FRONT_CAMERA,
+                                imageAnalyzer,
+                            )
+                        } catch (t: Throwable) {
+                            val cb = errorCallback
+                            stop()
+                            cb?.invoke(t.message ?: "Failed to start front camera")
+                        }
+                    }, ContextCompat.getMainExecutor(context))
+                }
+            } catch (t: Throwable) {
+                val cb = errorCallback
+                stop()
+                cb?.invoke(t.message ?: "Failed to initialize HandLandmarker")
+            }
         }
     }
 
@@ -219,6 +247,7 @@ class AirGestureManager(
 
     fun stop() {
         isRunning = false
+        sessionToken++
         frameCallback = null
         errorCallback = null
 
@@ -238,20 +267,26 @@ class AirGestureManager(
             }
         }
 
-        synchronized(lock) {
-            try {
-                handLandmarker?.close()
-            } catch (_: Exception) {}
-            handLandmarker = null
-        }
-
-        try {
-            analysisExecutor?.shutdownNow()
-        } catch (_: Exception) {}
+        val execToStop = analysisExecutor
         analysisExecutor = null
+        try {
+            execToStop?.shutdownNow()
+        } catch (_: Exception) {}
+
+        lifecycleExecutor.execute {
+            synchronized(lock) {
+                try {
+                    handLandmarker?.close()
+                } catch (_: Exception) {}
+                handLandmarker = null
+            }
+        }
     }
 
     fun dispose() {
         stop()
+        try {
+            lifecycleExecutor.shutdown()
+        } catch (_: Exception) {}
     }
 }
