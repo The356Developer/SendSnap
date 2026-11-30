@@ -11,7 +11,7 @@ add_library(winrt_p2p_core STATIC
 )
 target_compile_features(winrt_p2p_core PUBLIC cxx_std_17)
 target_compile_options(winrt_p2p_core PRIVATE /W4 /WX /wd"4100" /EHsc)
-target_compile_definitions(winrt_p2p_core PRIVATE "NOMINMAX" "$<$<CONFIG:Debug>:_DEBUG>")
+target_compile_definitions(winrt_p2p_core PRIVATE "NOMINMAX" "_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS" "$<$<CONFIG:Debug>:_DEBUG>")
 target_link_libraries(winrt_p2p_core PRIVATE
   "windowsapp.lib"
   "wlanapi.lib"

@@ -88,7 +88,7 @@ class AppSpacing {
 }
 
 class AppConstants {
-  static const String websiteUrl = 'https://youssef0356.github.io/sendsnap_website/';
+  static const String websiteUrl = 'https://sendsnap.the356company.com/';
   static const String githubUrl = 'https://github.com/Youssef0356/SendSnap';
   static const String feedbackEmail = 'nejiyoussef081@gmail.com';
   static const String pagelitPackageName = 'com.the356company.pagelit';

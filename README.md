@@ -19,13 +19,13 @@
   </p>
 
   <p>
-    <a href="https://youssef0356.github.io/sendsnap_website/downloads/sendsnap-windows-x64.zip"><img src="https://img.shields.io/badge/Windows_x64-Download-2B50EC?style=flat-square&logo=windows&logoColor=white" height="26" alt="Download for Windows x64" /></a>
+    <a href="https://sendsnap.the356company.com/downloads/SendSnap-Setup-x64.exe"><img src="https://img.shields.io/badge/Windows_x64-Download_EXE-2B50EC?style=flat-square&logo=windows&logoColor=white" height="26" alt="Download for Windows x64" /></a>
     &nbsp;
-    <a href="https://youssef0356.github.io/sendsnap_website/downloads/SendSnap-x86_64.AppImage"><img src="https://img.shields.io/badge/Linux_x64-AppImage-FCC624?style=flat-square&logo=linux&logoColor=black" height="26" alt="Download for Linux x64" /></a>
+    <a href="https://sendsnap.the356company.com/downloads/SendSnap-x86_64.AppImage"><img src="https://img.shields.io/badge/Linux_x64-AppImage-FCC624?style=flat-square&logo=linux&logoColor=black" height="26" alt="Download for Linux x64" /></a>
     &nbsp;
-    <img src="https://img.shields.io/badge/Google_Play-Coming_Soon-6B7280?style=flat-square&logo=google-play&logoColor=white" height="26" alt="Google Play Coming Soon" />
+    <a href="https://play.google.com/store/apps/details?id=com.the356company.sendsnap"><img src="https://img.shields.io/badge/Google_Play-Download-159960?style=flat-square&logo=google-play&logoColor=white" height="26" alt="Get it on Google Play" /></a>
     &nbsp;
-    <a href="https://youssef0356.github.io/sendsnap_website/"><img src="https://img.shields.io/badge/Website-Visit_Portal-1A1917?style=flat-square&logo=githubpages&logoColor=white" height="26" alt="Official Website" /></a>
+    <a href="https://sendsnap.the356company.com/"><img src="https://img.shields.io/badge/Website-Visit_Portal-1A1917?style=flat-square&logo=google-chrome&logoColor=white" height="26" alt="Official Website" /></a>
   </p>
 
   <br />
@@ -35,7 +35,7 @@
 </div>
 
 > [!CAUTION]
-> **Early Development Phase:** SendSnap is currently in an early development phase and may still contain bugs, rough edges, or unfinished features. We are working hard to stabilize, polish, and open-source the project. The **Google Play** release for Android is **coming soon** — in the meantime, you can try the Windows/Linux builds or build the Android APK from source, and feedback or bug reports are always welcome!
+> **Early Development Phase:** SendSnap is currently in an early development phase and may still contain bugs, rough edges, or unfinished features. We are working hard to stabilize, polish, and open-source the project. You can now get SendSnap for Android on [Google Play](https://play.google.com/store/apps/details?id=com.the356company.sendsnap), try the Windows/Linux builds, or build from source — feedback and bug reports are always welcome!
 
 ---
 
@@ -92,14 +92,14 @@
 
 | Platform | Package | Status / Download |
 | :--- | :--- | :--- |
-| **Android** | Google Play Store | *Coming Soon* (or [build APK from source](#building-from-source)) |
-| **Windows (64-bit)** | Portable `.zip` Archive | [Download `sendsnap-windows-x64.zip`](https://youssef0356.github.io/sendsnap_website/downloads/sendsnap-windows-x64.zip) |
-| **Windows (64-bit)** | Portable `.rar` Archive | [Download `sendsnap-windows-x64.rar`](https://youssef0356.github.io/sendsnap_website/downloads/sendsnap-windows-x64.rar) |
-| **Linux (64-bit)** | Standalone `AppImage` | [Download `SendSnap-x86_64.AppImage`](https://youssef0356.github.io/sendsnap_website/downloads/SendSnap-x86_64.AppImage) |
-| **Linux (64-bit)** | Debian / Ubuntu `.deb` | [Download `sendsnap_2.2.9_amd64.deb`](https://youssef0356.github.io/sendsnap_website/downloads/sendsnap_2.2.9_amd64.deb) |
-| **Linux (64-bit)** | Portable `.tar.gz` Archive | [Download `sendsnap-linux-x64.tar.gz`](https://youssef0356.github.io/sendsnap_website/downloads/sendsnap-linux-x64.tar.gz) |
+| **Android** | Google Play Store | [Get it on Google Play](https://play.google.com/store/apps/details?id=com.the356company.sendsnap) (or [build APK from source](#building-from-source)) |
+| **Windows (64-bit)** | Installer (`.exe`) | [Download `SendSnap-Setup-x64.exe`](https://sendsnap.the356company.com/downloads/SendSnap-Setup-x64.exe) |
+| **Windows (64-bit)** | Portable `.zip` Archive | [Download `sendsnap-windows-x64.zip`](https://sendsnap.the356company.com/downloads/sendsnap-windows-x64.zip) |
+| **Linux (64-bit)** | Standalone `AppImage` | [Download `SendSnap-x86_64.AppImage`](https://sendsnap.the356company.com/downloads/SendSnap-x86_64.AppImage) |
+| **Linux (64-bit)** | Debian / Ubuntu `.deb` | [Download `sendsnap_2.2.9_amd64.deb`](https://sendsnap.the356company.com/downloads/sendsnap_2.2.9_amd64.deb) |
+| **Linux (64-bit)** | Portable `.tar.gz` Archive | [Download `sendsnap-linux-x64.tar.gz`](https://sendsnap.the356company.com/downloads/sendsnap-linux-x64.tar.gz) |
 | **All Releases** | Source & Tags (`v2.2.10`) | [GitHub Releases](https://github.com/Youssef0356/SendSnap/releases/tag/v2.2.10) |
-| **Release Portal** | Official Website | [youssef0356.github.io/sendsnap_website](https://youssef0356.github.io/sendsnap_website/) |
+| **Release Portal** | Official Website | [sendsnap.the356company.com](https://sendsnap.the356company.com/) |
 
 ---
 
@@ -196,7 +196,7 @@ For commercial licensing inquiries, contact [nejiyoussef081@gmail.com](mailto:ne
 
 - **Issues & Feature Requests**: [Open a GitHub Issue](https://github.com/Youssef0356/SendSnap/issues)
 - **Developer Contact**: [nejiyoussef081@gmail.com](mailto:nejiyoussef081@gmail.com)
-- **Official Website**: [https://youssef0356.github.io/sendsnap_website/](https://youssef0356.github.io/sendsnap_website/)
+- **Official Website**: [https://sendsnap.the356company.com/](https://sendsnap.the356company.com/)
 
 <div align="center">
   <sub>Crafted by <strong>Youssef Neji</strong> &bull; &copy; 2026 SendSnap</sub>

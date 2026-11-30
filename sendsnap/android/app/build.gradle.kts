@@ -71,7 +71,7 @@ flutter {
 }
 
 dependencies {
-    implementation("com.google.mediapipe:tasks-vision:0.10.21") {
+    implementation("com.google.mediapipe:tasks-vision:0.10.35") {
         exclude(group = "com.google.auto.value", module = "auto-value")
     }
     implementation("androidx.camera:camera-core:1.4.1")

@@ -2,9 +2,9 @@
 ; Produces a modern, professional setup wizard with automated firewall rule registration
 
 #define MyAppName "SendSnap"
-#define MyAppVersion "2.2.11"
+#define MyAppVersion "2.2.13"
 #define MyAppPublisher "The 356 Company"
-#define MyAppURL "https://sendsnap.com"
+#define MyAppURL "https://sendsnap.the356company.com"
 #define MyAppExeName "sendsnap.exe"
 
 [Setup]
