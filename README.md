@@ -98,7 +98,7 @@
 | **Linux (64-bit)** | Standalone `AppImage` | [Download `SendSnap-x86_64.AppImage`](https://sendsnap.the356company.com/downloads/SendSnap-x86_64.AppImage) |
 | **Linux (64-bit)** | Debian / Ubuntu `.deb` | [Download `sendsnap_2.2.13_amd64.deb`](https://sendsnap.the356company.com/downloads/sendsnap_2.2.13_amd64.deb) |
 | **Linux (64-bit)** | Portable `.tar.gz` Archive | [Download `sendsnap-linux-x64.tar.gz`](https://sendsnap.the356company.com/downloads/sendsnap-linux-x64.tar.gz) |
-| **All Releases** | Source & Tags (`v2.2.14`) | [GitHub Releases](https://github.com/Youssef0356/SendSnap/releases/tag/v2.2.14) |
+| **All Releases** | Source & Tags (`v2.2.15`) | [GitHub Releases](https://github.com/Youssef0356/SendSnap/releases/tag/v2.2.15) |
 | **Release Portal** | Official Website | [sendsnap.the356company.com](https://sendsnap.the356company.com/) |
 
 ---

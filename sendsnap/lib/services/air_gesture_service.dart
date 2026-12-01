@@ -26,7 +26,9 @@ class AirGestureService {
             AirGestureClassifier(confirmFrames: 2, cooldownMs: 900);
 
   Stream<AirGestureFrame> get frames => _frameController.stream;
-  bool get isRunning => _isRunning;
+  bool get isRunning => _usesDesktopBackend
+      ? (_windowsBackend?.isRunning ?? false)
+      : _isRunning;
   bool get _usesDesktopBackend => Platform.isWindows || Platform.isLinux;
 
   Future<bool> isSupported() async {
@@ -137,6 +139,9 @@ class AirGestureService {
 
   void _emitStreamError(Object error) {
     debugPrint('[AirGestureService] Stream error: $error');
+    if (_usesDesktopBackend) {
+      _isRunning = _windowsBackend?.isRunning ?? false;
+    }
     if (!_frameController.isClosed) {
       _frameController.addError(error);
     }

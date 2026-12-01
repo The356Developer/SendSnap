@@ -22,6 +22,10 @@ typedef RawHandFrameCallback = void Function({
 class WindowsAirGestureBackend {
   static const int _targetIntervalMs = 80;
   static const int _maxConsecutiveFailures = 30;
+  static const int _maxCameraIndices = 5;
+  static const int _probeFrameAttempts = 8;
+  static const int _preferredWidth = 640;
+  static const int _preferredHeight = 480;
 
   hd.HandDetector? _detector;
   cv.VideoCapture? _capture;
@@ -96,8 +100,8 @@ class WindowsAirGestureBackend {
       final detector = _detector ??= await hd.HandDetector.create(
         mode: hd.HandMode.boxesAndLandmarks,
         maxDetections: 1,
-        detectorConf: 0.5,
-        minLandmarkScore: 0.5,
+        detectorConf: 0.4,
+        minLandmarkScore: 0.4,
         enableTracking: true,
       );
       if (_isDisposed) {
@@ -112,12 +116,12 @@ class WindowsAirGestureBackend {
       await detector.resetTracking();
       if (_isDisposed || token != _sessionToken) return false;
 
-      openedCapture = await _openCapture();
+      openedCapture = await _openCapture(token: token);
       if (openedCapture == null) {
-        // DirectShow/V4L2 may still be releasing the device after a recent stop/probe.
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        // DirectShow/MSMF/V4L2 may still be releasing the device after a recent stop/probe.
+        await Future<void>.delayed(const Duration(milliseconds: 300));
         if (_isDisposed || token != _sessionToken) return false;
-        openedCapture = await _openCapture();
+        openedCapture = await _openCapture(token: token);
       }
       if (openedCapture == null || !openedCapture.isOpened) {
         _disposeCapture(openedCapture);
@@ -127,9 +131,6 @@ class WindowsAirGestureBackend {
         _disposeCapture(openedCapture);
         return false;
       }
-
-      openedCapture.set(cv.CAP_PROP_FRAME_WIDTH, 320);
-      openedCapture.set(cv.CAP_PROP_FRAME_HEIGHT, 240);
 
       _cachedSupported = true;
       _capture = openedCapture;
@@ -169,6 +170,8 @@ class WindowsAirGestureBackend {
     while (_isRunning && token == _sessionToken) {
       final frameStartMs = DateTime.now().millisecondsSinceEpoch;
       cv.Mat? frame;
+      cv.Mat? bgrFrame;
+      cv.Mat? resizedFrame;
       cv.Mat? mirrored;
 
       try {
@@ -177,7 +180,7 @@ class WindowsAirGestureBackend {
 
         if (!_isRunning || token != _sessionToken) break;
 
-        if (!ok || readMat.isEmpty) {
+        if (!ok || readMat.isEmpty || readMat.cols <= 0 || readMat.rows <= 0) {
           consecutiveFailures++;
           if (consecutiveFailures >= _maxConsecutiveFailures) {
             _isRunning = false;
@@ -192,10 +195,34 @@ class WindowsAirGestureBackend {
 
         consecutiveFailures = 0;
 
+        cv.Mat working = readMat;
+        if (working.channels == 4) {
+          bgrFrame = cv.cvtColor(working, cv.COLOR_BGRA2BGR);
+          working = bgrFrame;
+        } else if (working.channels == 1) {
+          bgrFrame = cv.cvtColor(working, cv.COLOR_GRAY2BGR);
+          working = bgrFrame;
+        }
+
+        if (working.cols > _preferredWidth) {
+          final scaledHeight =
+              (working.rows * _preferredWidth / working.cols).round().clamp(1, 2048);
+          resizedFrame = cv.resize(
+            working,
+            (_preferredWidth, scaledHeight),
+            interpolation: cv.INTER_LINEAR,
+          );
+          working = resizedFrame;
+        }
+
         // Mirror horizontally to match front-facing selfie camera orientation.
-        mirrored = await cv.flipAsync(readMat, 1);
-        readMat.dispose();
+        mirrored = await cv.flipAsync(working, 1);
+        frame.dispose();
         frame = null;
+        bgrFrame?.dispose();
+        bgrFrame = null;
+        resizedFrame?.dispose();
+        resizedFrame = null;
 
         if (!_isRunning || token != _sessionToken) break;
 
@@ -225,6 +252,8 @@ class WindowsAirGestureBackend {
         }
       } finally {
         frame?.dispose();
+        bgrFrame?.dispose();
+        resizedFrame?.dispose();
         mirrored?.dispose();
       }
 
@@ -277,43 +306,132 @@ class WindowsAirGestureBackend {
     return normalized;
   }
 
-  Future<cv.VideoCapture?> _openCapture() async {
-    final int? preferredBackend = Platform.isWindows
-        ? cv.CAP_DSHOW
-        : (Platform.isLinux ? cv.CAP_V4L2 : null);
+  Future<cv.VideoCapture?> _openCapture({int? token}) async {
+    final List<int?> backends = Platform.isWindows
+        ? <int?>[cv.CAP_DSHOW, cv.CAP_MSMF, null]
+        : (Platform.isLinux ? <int?>[cv.CAP_V4L2, null] : <int?>[null]);
 
-    // Try primary and secondary camera indices in case index 0 is an IR or virtual camera.
-    for (var index = 0; index < 3; index++) {
-      if (preferredBackend != null) {
+    cv.VideoCapture? uniformFallback;
+    cv.VideoCapture? monoFallback;
+
+    // Probe camera indices and backends, verifying that the device actually
+    // delivers frames so IR cameras (Windows Hello) or inactive virtual cams
+    // on index 0 do not shadow the real RGB webcam.
+    for (var index = 0; index < _maxCameraIndices; index++) {
+      for (final backend in backends) {
+        if (_isDisposed || (token != null && token != _sessionToken)) {
+          _disposeCapture(uniformFallback);
+          _disposeCapture(monoFallback);
+          return null;
+        }
+
+        cv.VideoCapture? cap;
         try {
-          final preferred = await cv.VideoCaptureAsync.fromDeviceAsync(
-            index,
-            apiPreference: preferredBackend,
-          );
-          if (preferred.isOpened) {
-            return preferred;
-          }
-          _disposeCapture(preferred);
-        } catch (e) {
-          debugPrint(
-            '[WindowsAirGestureBackend] Open device $index (preferred) failed: $e',
-          );
-        }
-      }
+          cap = backend != null
+              ? await cv.VideoCaptureAsync.fromDeviceAsync(
+                  index,
+                  apiPreference: backend,
+                )
+              : await cv.VideoCaptureAsync.fromDeviceAsync(index);
 
-      try {
-        final fallback = await cv.VideoCaptureAsync.fromDeviceAsync(index);
-        if (fallback.isOpened) {
-          return fallback;
+          if (!cap.isOpened) {
+            _disposeCapture(cap);
+            continue;
+          }
+
+          try {
+            cap.set(cv.CAP_PROP_FRAME_WIDTH, _preferredWidth.toDouble());
+            cap.set(cv.CAP_PROP_FRAME_HEIGHT, _preferredHeight.toDouble());
+          } catch (_) {}
+
+          final probe = await _probeFirstFrame(cap, token: token);
+          if (_isDisposed || (token != null && token != _sessionToken)) {
+            _disposeCapture(cap);
+            _disposeCapture(uniformFallback);
+            _disposeCapture(monoFallback);
+            return null;
+          }
+
+          if (probe == null) {
+            debugPrint(
+              '[WindowsAirGestureBackend] Device $index (backend $backend) opened but delivered no frames.',
+            );
+            _disposeCapture(cap);
+            continue;
+          }
+
+          if (probe.channels >= 3 && probe.hasVariance) {
+            _disposeCapture(uniformFallback);
+            _disposeCapture(monoFallback);
+            return cap;
+          }
+
+          if (probe.channels >= 3 && uniformFallback == null) {
+            uniformFallback = cap;
+            continue;
+          }
+
+          if (probe.channels == 1 && monoFallback == null) {
+            monoFallback = cap;
+            continue;
+          }
+
+          _disposeCapture(cap);
+        } catch (e) {
+          _disposeCapture(cap);
+          debugPrint(
+            '[WindowsAirGestureBackend] Open device $index (backend $backend) failed: $e',
+          );
         }
-        _disposeCapture(fallback);
-      } catch (e) {
-        debugPrint(
-          '[WindowsAirGestureBackend] Open device $index (fallback) failed: $e',
-        );
       }
     }
+
+    if (uniformFallback != null) {
+      _disposeCapture(monoFallback);
+      return uniformFallback;
+    }
+    return monoFallback;
+  }
+
+  Future<({int channels, bool hasVariance})?> _probeFirstFrame(
+    cv.VideoCapture cap, {
+    int? token,
+  }) async {
+    for (var attempt = 0; attempt < _probeFrameAttempts; attempt++) {
+      if (_isDisposed || (token != null && token != _sessionToken)) {
+        return null;
+      }
+      cv.Mat? mat;
+      try {
+        final (ok, readMat) = await cap.readAsync();
+        mat = readMat;
+        if (ok && !readMat.isEmpty && readMat.cols > 0 && readMat.rows > 0) {
+          return (
+            channels: readMat.channels,
+            hasVariance: _hasFrameVariance(readMat),
+          );
+        }
+      } catch (_) {
+        return null;
+      } finally {
+        mat?.dispose();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 45));
+    }
     return null;
+  }
+
+  bool _hasFrameVariance(cv.Mat mat) {
+    final data = mat.data;
+    if (data.isEmpty) return false;
+    final step = (data.length ~/ 64).clamp(1, data.length);
+    final first = data[0];
+    for (var i = step; i < data.length; i += step) {
+      if ((data[i] - first).abs() > 3) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void _disposeCapture(cv.VideoCapture? cap) {

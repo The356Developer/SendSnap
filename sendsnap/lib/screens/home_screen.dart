@@ -63,6 +63,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _isHandDetected = false;
   bool _isAirTrackingStarting = false;
   bool _airCameraDenied = false;
+  DateTime? _airRetryNotBefore;
+  Timer? _airRetryTimer;
   bool _appResumed = true;
   DateTime? _airGrabStartedAt;
   DateTime? _lastReceiverReleaseAt;
@@ -133,6 +135,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } else if (state == AppLifecycleState.resumed) {
       _appResumed = true;
       _airCameraDenied = false;
+      _airRetryNotBefore = null;
+      _airRetryTimer?.cancel();
       _loadRecentFiles();
       _syncBackgroundAirTracking(
         devProv,
@@ -144,6 +148,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _airRetryTimer?.cancel();
     _airFrameSub?.cancel();
     unawaited(_airGestureService.dispose());
     _portalClient.disconnect();
@@ -2874,14 +2879,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     final shouldTrack = _shouldRunBackgroundAirTracking(devProv, transProv);
+    final retryAllowed = _airRetryNotBefore == null ||
+        !DateTime.now().isBefore(_airRetryNotBefore!);
 
     if (shouldTrack &&
         !_airGestureService.isRunning &&
         !_isAirTrackingStarting &&
-        !_airCameraDenied) {
+        !_airCameraDenied &&
+        retryAllowed) {
       unawaited(_startBackgroundAirTracking());
     } else if (!shouldTrack &&
         (_airGestureService.isRunning || _isAirTrackingStarting)) {
+      _airRetryTimer?.cancel();
       unawaited(_stopBackgroundAirTracking());
     }
   }
@@ -2917,6 +2926,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               _isHandDetected = false;
             });
           }
+          if (mounted && (Platform.isWindows || Platform.isLinux)) {
+            _scheduleDesktopAirRetry();
+          }
         },
       );
       final started = await _airGestureService.start();
@@ -2933,11 +2945,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       }
       if (!started && stillShouldTrack) {
-        _airCameraDenied = true;
+        if (Platform.isAndroid) {
+          _airCameraDenied = true;
+        } else {
+          _scheduleDesktopAirRetry();
+        }
+      } else if (started) {
+        _airRetryNotBefore = null;
+        _airRetryTimer?.cancel();
       }
     } finally {
       _isAirTrackingStarting = false;
     }
+  }
+
+  void _scheduleDesktopAirRetry() {
+    const retryDelay = Duration(seconds: 5);
+    _airRetryNotBefore = DateTime.now().add(retryDelay);
+    _airRetryTimer?.cancel();
+    _airRetryTimer = Timer(retryDelay, () {
+      if (!mounted) return;
+      final devProv = Provider.of<DeviceProvider>(context, listen: false);
+      final transProv = Provider.of<TransferProvider>(context, listen: false);
+      _syncBackgroundAirTracking(devProv, transProv);
+    });
   }
 
   Future<void> _stopBackgroundAirTracking() async {

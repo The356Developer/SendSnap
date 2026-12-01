@@ -17,6 +17,7 @@ Write-Host "[2/2] Checking for Inno Setup Compiler..." -ForegroundColor Yellow
 $isccPaths = @(
     "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
     "C:\Program Files\Inno Setup 6\ISCC.exe",
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
     (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
 )
 
