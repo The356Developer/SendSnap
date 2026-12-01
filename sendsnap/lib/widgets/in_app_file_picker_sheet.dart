@@ -7,6 +7,7 @@ import '../services/permission_service.dart';
 import '../services/file_handler.dart';
 import 'bouncing_card.dart';
 import 'glass_container.dart';
+import 'media_thumbnail.dart';
 
 class InAppFilePickerSheet extends StatefulWidget {
   final bool allowMultiple;
@@ -637,6 +638,16 @@ class _InAppFilePickerSheetState extends State<InAppFilePickerSheet> {
           borderRadius: BorderRadius.circular(12),
         ),
         child: const Icon(Icons.folder_rounded, color: Colors.amber, size: 26),
+      );
+    }
+    if (item.isImage || item.isVideo) {
+      return MediaThumbnail(
+        item: item,
+        width: 44,
+        height: 44,
+        borderRadius: 12,
+        maxDecodeSize: 160,
+        fallback: _buildGenericIcon(item),
       );
     }
     return _buildGenericIcon(item);

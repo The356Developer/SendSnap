@@ -36,8 +36,13 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
-    <!-- Camera Permission for QR Scanning -->
+    <!-- Camera Permission for QR Scanning & Air Gestures -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
@@ -126,6 +131,24 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+
+        <!-- Android Quick Settings Tile ("SendSnap Air") -->
+        <service
+            android:name=".SendSnapTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_sendsnap"
+            android:label="SendSnap Air"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Background View & Grab Foreground Service -->
+        <service
+            android:name=".AirGrabOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="camera|mediaProjection" />
 
         <!-- FileProvider for sharing files with other apps -->
         <provider

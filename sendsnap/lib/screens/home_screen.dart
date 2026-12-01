@@ -33,6 +33,8 @@ import '../widgets/device_avatar.dart';
 import '../widgets/draggable_file_token.dart';
 import '../widgets/glass_container.dart';
 import '../widgets/in_app_file_picker_sheet.dart';
+import '../widgets/paired_devices_sheet.dart';
+import '../widgets/media_thumbnail.dart';
 import '../widgets/media_viewer_modal.dart';
 import '../widgets/network_status_pill.dart';
 import '../widgets/portal_ghost_card.dart';
@@ -89,6 +91,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _loadRecentFiles();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      _airGestureService.onOpenPairing = _openPairingSheet;
+      _airGestureService.onBackgroundAirGrabCaptured = _onExternalAirGrabCaptured;
       final devProv = Provider.of<DeviceProvider>(context, listen: false);
       final transProv = Provider.of<TransferProvider>(context, listen: false);
       devProv.onPortalEvent = _handleIncomingPortalEvent;
@@ -119,8 +123,78 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       if (Platform.isAndroid) {
         _checkAndroidSharedFiles();
+        unawaited(_checkQuickSettingsPairingLaunch());
       }
     });
+  }
+
+  Future<void> _checkQuickSettingsPairingLaunch() async {
+    final shouldOpen = await _airGestureService.consumeOpenPairing();
+    if (shouldOpen && mounted) {
+      _openPairingSheet();
+    }
+  }
+
+  void _openPairingSheet() {
+    if (!mounted) return;
+    unawaited(
+      PairedDevicesSheet.show(
+        context,
+        airGestureService: _airGestureService,
+      ),
+    );
+  }
+
+  void _onExternalAirGrabCaptured(String filePath) {
+    if (!mounted) return;
+    final file = File(filePath);
+    if (!file.existsSync()) return;
+
+    final devProv = Provider.of<DeviceProvider>(context, listen: false);
+    int totalBytes = 0;
+    try {
+      totalBytes = file.lengthSync();
+    } catch (_) {}
+
+    final previewName = p.basename(file.path);
+    setState(() {
+      _selectedFiles = [file];
+      _stagedAirFiles = [file];
+      _airGrabStartedAt = DateTime.now();
+    });
+
+    if (!devProv.isDiscovering) {
+      unawaited(devProv.startActiveDiscovery());
+    }
+
+    unawaited(
+      devProv.stageAirGrab(
+        fileCount: 1,
+        previewName: previewName,
+        totalBytes: totalBytes,
+      ),
+    );
+
+    final pairedLan = devProv.pairedNearbyDevices
+        .where((d) => d.hasLanIp && !d.isWifiDirect)
+        .firstOrNull;
+    final lanTarget = pairedLan ??
+        devProv.nearbyDevices
+            .where((d) => d.hasLanIp && !d.isWifiDirect)
+            .firstOrNull;
+    if (lanTarget != null) {
+      unawaited(
+        _portalClient.connect(lanTarget.ip, port: lanTarget.port).then((ok) {
+          if (ok) {
+            _portalClient.sendDragMove(
+              fileName: previewName,
+              penetration: 0.65,
+              normalizedY: 0.5,
+            );
+          }
+        }),
+      );
+    }
   }
 
   @override
@@ -657,6 +731,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             const SizedBox(width: 8),
           ],
           Tooltip(
+            message: 'Pair & Air Share',
+            child: BouncingCard(
+              onTap: _openPairingSheet,
+              child: Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: devProv.hasPairedNearbyDevice
+                      ? AppColors.primary.withValues(alpha: 0.16)
+                      : (isDark
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : AppColors.surface),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: devProv.hasPairedNearbyDevice
+                        ? AppColors.primary.withValues(alpha: 0.85)
+                        : inkBorder.withValues(alpha: 0.75),
+                    width: 1.6,
+                  ),
+                ),
+                child: Icon(
+                  Icons.devices_other_rounded,
+                  size: 19,
+                  color: devProv.hasPairedNearbyDevice
+                      ? AppColors.primary
+                      : titleColor,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Tooltip(
             message: l10n?.settingsTitle ?? 'Settings',
             child: BouncingCard(
               onTap: () => Navigator.pushNamed(context, '/settings'),
@@ -984,8 +1090,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     required int index,
     required DeviceProvider devProv,
   }) {
-    final isImg = item.isImage && File(item.path).existsSync();
-
     return BouncingCard(
       onTap: () {
         if (item.isImage) {
@@ -1033,12 +1137,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (isImg)
-                Image.file(
-                  File(item.path),
-                  fit: BoxFit.cover,
-                  cacheWidth: 280,
-                  errorBuilder: (_, _, _) => _buildRecentCardPlaceholder(item),
+              if (item.isImage || item.isVideo)
+                MediaThumbnail(
+                  item: item,
+                  borderRadius: 0,
+                  maxDecodeSize: 280,
+                  videoBadgeSize: 38,
+                  fallback: _buildRecentCardPlaceholder(item),
                 )
               else
                 _buildRecentCardPlaceholder(item),
@@ -3019,9 +3124,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         );
 
-        final lanTarget = devProv.nearbyDevices
+        final pairedLan = devProv.pairedNearbyDevices
             .where((d) => d.hasLanIp && !d.isWifiDirect)
             .firstOrNull;
+        final lanTarget = pairedLan ??
+            devProv.nearbyDevices
+                .where((d) => d.hasLanIp && !d.isWifiDirect)
+                .firstOrNull;
         if (lanTarget != null) {
           unawaited(
             _portalClient.connect(lanTarget.ip, port: lanTarget.port).then((ok) {

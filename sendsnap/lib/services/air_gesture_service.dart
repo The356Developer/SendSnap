@@ -21,9 +21,89 @@ class AirGestureService {
   WindowsAirGestureBackend? _windowsBackend;
   bool _isRunning = false;
 
+  void Function()? onOpenPairing;
+  void Function(String filePath)? onBackgroundAirGrabCaptured;
+  void Function(bool running)? onBackgroundAirServiceStateChanged;
+
   AirGestureService({AirGestureClassifier? classifier})
       : _classifier = classifier ??
-            AirGestureClassifier(confirmFrames: 2, cooldownMs: 900);
+            AirGestureClassifier(confirmFrames: 2, cooldownMs: 900) {
+    if (Platform.isAndroid) {
+      _methodChannel.setMethodCallHandler(_handleMethodCall);
+    }
+  }
+
+  Future<dynamic> _handleMethodCall(MethodCall call) async {
+    switch (call.method) {
+      case 'onOpenPairing':
+        onOpenPairing?.call();
+        return null;
+      case 'onBackgroundAirGrabCaptured':
+        final path = call.arguments as String?;
+        if (path != null && path.isNotEmpty) {
+          onBackgroundAirGrabCaptured?.call(path);
+        }
+        return null;
+      case 'onBackgroundAirServiceStateChanged':
+        final running = call.arguments as bool? ?? false;
+        onBackgroundAirServiceStateChanged?.call(running);
+        return null;
+      default:
+        return null;
+    }
+  }
+
+  Future<bool> consumeOpenPairing() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>('consumeOpenPairing') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isBackgroundAirGrabRunning() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel
+              .invokeMethod<bool>('isBackgroundAirGrabRunning') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> startBackgroundAirGrab() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>('startBackgroundAirGrab') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> stopBackgroundAirGrab() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>('stopBackgroundAirGrab') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> requestQuickSettingsTile() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel
+              .invokeMethod<bool>('requestQuickSettingsTile') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Stream<AirGestureFrame> get frames => _frameController.stream;
   bool get isRunning => _usesDesktopBackend

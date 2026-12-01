@@ -9,12 +9,14 @@ import '../models/air_session.dart';
 import '../models/device.dart';
 import '../services/nearby_service.dart';
 import '../services/direct_p2p_service.dart';
+import '../services/paired_devices_service.dart';
 import '../services/permission_service.dart';
 import '../services/network_info_service.dart';
 
 class DeviceProvider with ChangeNotifier {
   final NearbyService _nearbyService = NearbyService();
   final PermissionService _permissionService = PermissionService();
+  final PairedDevicesService _pairedDevicesService = PairedDevicesService();
 
   String _displayName = 'User';
   bool _displayNameLoaded = false;
@@ -55,7 +57,21 @@ class DeviceProvider with ChangeNotifier {
   bool get getIsDiscovering => _isDiscovering;
   bool get isDiscovering => _isDiscovering;
   bool get isWarmDiscovering => _isWarmDiscovering;
-  List<NearbyDevice> get nearbyDevices => _foundDevices.values.toList();
+  List<NearbyDevice> get nearbyDevices {
+    final list = _foundDevices.values.toList();
+    list.sort((a, b) {
+      final aPaired = isDevicePaired(a.id) ? 0 : 1;
+      final bPaired = isDevicePaired(b.id) ? 0 : 1;
+      if (aPaired != bPaired) return aPaired.compareTo(bPaired);
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return list;
+  }
+  List<PairedDevice> get pairedDevices => _pairedDevicesService.devices;
+  List<NearbyDevice> get pairedNearbyDevices =>
+      nearbyDevices.where((d) => isDevicePaired(d.id)).toList();
+  bool isDevicePaired(String id) => _pairedDevicesService.isPaired(id);
+  bool get hasPairedNearbyDevice => pairedNearbyDevices.isNotEmpty;
   NearbyDevice? get connectedDevice => _connectedDevice;
   String? get lastError => _lastError;
   bool get lastErrorIsWifiOff => _lastErrorIsWifiOff;
@@ -89,8 +105,19 @@ class DeviceProvider with ChangeNotifier {
 
   DeviceProvider() {
     _loadDisplayNameFuture = _loadDisplayName();
+    unawaited(_pairedDevicesService.load().then((_) => notifyListeners()));
     _refreshLocalIp();
     _setupNearbyCallbacks();
+  }
+
+  Future<void> pairDevice(NearbyDevice device) async {
+    await _pairedDevicesService.pair(device);
+    notifyListeners();
+  }
+
+  Future<void> unpairDevice(String deviceId) async {
+    await _pairedDevicesService.unpair(deviceId);
+    notifyListeners();
   }
 
   Future<void> _refreshLocalIp({bool forceRefresh = false}) async {
@@ -575,12 +602,23 @@ class DeviceProvider with ChangeNotifier {
       }
     });
 
-    final hasLanReceiver =
-        _foundDevices.values.any((d) => d.hasLanIp && !d.isWifiDirect);
+    final lanTargets = _foundDevices.values
+        .where((d) => d.hasLanIp && !d.isWifiDirect)
+        .toList();
+    final pairedLanTargets =
+        lanTargets.where((d) => isDevicePaired(d.id)).toList();
+    for (final target in pairedLanTargets) {
+      unawaited(_nearbyService.pushAirGrabToDevice(session, target));
+    }
+
+    final hasLanReceiver = lanTargets.isNotEmpty;
     if (!hasLanReceiver) {
-      final directPeer = _foundDevices.values
+      final directPeers = _foundDevices.values
           .where((d) => d.isWifiDirect && !d.hasLanIp)
-          .firstOrNull;
+          .toList();
+      final pairedDirectPeer =
+          directPeers.where((d) => isDevicePaired(d.id)).firstOrNull;
+      final directPeer = pairedDirectPeer ?? directPeers.firstOrNull;
       if (directPeer != null) {
         unawaited(_connectAndPushAirGrabToDirectPeer(session, directPeer));
       }

@@ -8,6 +8,7 @@ import '../services/ecosystem_service.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/bouncing_card.dart';
 import '../widgets/glass_container.dart';
+import '../widgets/media_thumbnail.dart';
 import '../widgets/media_viewer_modal.dart';
 import '../l10n/app_localizations.dart';
 
@@ -352,18 +353,14 @@ class _ReceivedFilesScreenState extends State<ReceivedFilesScreen> {
   }
 
   Widget _buildLeading(LocalItem item) {
-    if (item.isImage) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(10),
-        child: SizedBox(
-          width: 44,
-          height: 44,
-          child: Image.file(
-            File(item.path),
-            fit: BoxFit.cover,
-            errorBuilder: (context, error, stackTrace) => _buildFallbackIcon(item),
-          ),
-        ),
+    if (item.isImage || item.isVideo) {
+      return MediaThumbnail(
+        item: item,
+        width: 44,
+        height: 44,
+        borderRadius: 10,
+        maxDecodeSize: 160,
+        fallback: _buildFallbackIcon(item),
       );
     }
     return _buildFallbackIcon(item);

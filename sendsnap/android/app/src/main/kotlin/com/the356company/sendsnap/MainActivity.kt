@@ -1,12 +1,23 @@
 package com.the356company.sendsnap
 
+import android.app.Activity
 import android.app.DownloadManager
+import android.app.StatusBarManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.util.Size
+import android.graphics.drawable.Icon
 import android.media.MediaScannerConnection
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -16,13 +27,16 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
 
@@ -31,22 +45,39 @@ class MainActivity : FlutterActivity() {
     private val AIR_GESTURE_CHANNEL = "com.the356company.sendsnap/air_gesture"
     private val AIR_GESTURE_EVENTS_CHANNEL = "com.the356company.sendsnap/air_gesture_events"
     private var multicastLock: WifiManager.MulticastLock? = null
+    private val thumbnailExecutor = Executors.newFixedThreadPool(2)
     private var sharedFilePaths: ArrayList<String> = ArrayList()
     private var wifiDirectManager: WifiDirectManager? = null
     private var nsdManager: NsdDiscoveryManager? = null
     private var directP2pChannel: MethodChannel? = null
     private var airGestureManager: AirGestureManager? = null
+    private var airGestureChannel: MethodChannel? = null
     private var airGestureEventSink: EventChannel.EventSink? = null
+    private var pendingOpenPairing: Boolean = false
+    private var pendingMediaProjectionResult: MethodChannel.Result? = null
+    private var airGrabReceiver: BroadcastReceiver? = null
+
+    companion object {
+        private const val REQ_MEDIA_PROJECTION = 35610
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleSendIntent(intent)
+        if (intent?.getBooleanExtra(SendSnapTileService.EXTRA_OPEN_PAIRING, false) == true) {
+            pendingOpenPairing = true
+        }
+        registerAirGrabReceiver()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleSendIntent(intent)
+        if (intent.getBooleanExtra(SendSnapTileService.EXTRA_OPEN_PAIRING, false)) {
+            pendingOpenPairing = true
+            airGestureChannel?.invokeMethod("onOpenPairing", null)
+        }
         flutterEngine?.dartExecutor?.binaryMessenger?.let { messenger ->
             MethodChannel(messenger, CHANNEL).invokeMethod("onFilesShared", sharedFilePaths)
         }
@@ -490,6 +521,21 @@ class MainActivity : FlutterActivity() {
                     sharedFilePaths.clear()
                     result.success(list)
                 }
+                "getMediaThumbnail" -> {
+                    val path = call.argument<String>("path")
+                    val isVideo = call.argument<Boolean>("isVideo") ?: false
+                    val maxSize = (call.argument<Int>("maxSize") ?: 200).coerceIn(48, 512)
+                    if (path.isNullOrBlank()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    thumbnailExecutor.execute {
+                        val bytes = extractMediaThumbnail(path, isVideo, maxSize)
+                        runOnUiThread {
+                            result.success(bytes)
+                        }
+                    }
+                }
                 "queryMediaFiles" -> {
                     val mediaType = call.argument<String>("type") ?: "videos"
                     Thread {
@@ -844,7 +890,9 @@ class MainActivity : FlutterActivity() {
             }
         )
 
-        MethodChannel(messenger, AIR_GESTURE_CHANNEL).setMethodCallHandler { call, result ->
+        val methodChannel = MethodChannel(messenger, AIR_GESTURE_CHANNEL)
+        airGestureChannel = methodChannel
+        methodChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "isSupported" -> {
                     result.success(manager.isSupported())
@@ -868,12 +916,119 @@ class MainActivity : FlutterActivity() {
                     manager.stop()
                     result.success(true)
                 }
+                "consumeOpenPairing" -> {
+                    val value = pendingOpenPairing
+                    pendingOpenPairing = false
+                    result.success(value)
+                }
+                "isBackgroundAirGrabRunning" -> {
+                    result.success(AirGrabOverlayService.isRunning)
+                }
+                "startBackgroundAirGrab" -> {
+                    if (AirGrabOverlayService.isRunning) {
+                        result.success(true)
+                        return@setMethodCallHandler
+                    }
+                    if (pendingMediaProjectionResult != null) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    pendingMediaProjectionResult = result
+                    val projMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(projMgr.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
+                }
+                "stopBackgroundAirGrab" -> {
+                    startService(
+                        Intent(this, AirGrabOverlayService::class.java).apply {
+                            action = AirGrabOverlayService.ACTION_STOP
+                        }
+                    )
+                    result.success(true)
+                }
+                "requestQuickSettingsTile" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val sbm = getSystemService(StatusBarManager::class.java)
+                        sbm?.requestAddTileService(
+                            ComponentName(this, SendSnapTileService::class.java),
+                            "SendSnap Air",
+                            Icon.createWithResource(this, R.drawable.ic_qs_sendsnap),
+                            ContextCompat.getMainExecutor(this)
+                        ) { status ->
+                            result.success(
+                                status == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ||
+                                    status == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED
+                            )
+                        }
+                    } else {
+                        result.success(false)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
     }
 
+    private fun registerAirGrabReceiver() {
+        if (airGrabReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    AirGrabOverlayService.ACTION_AIR_GRAB_CAPTURED -> {
+                        val path = intent.getStringExtra(AirGrabOverlayService.EXTRA_FILE_PATH) ?: return
+                        runOnUiThread {
+                            airGestureChannel?.invokeMethod("onBackgroundAirGrabCaptured", path)
+                        }
+                    }
+                    AirGrabOverlayService.ACTION_SERVICE_STATE_CHANGED -> {
+                        val running = intent.getBooleanExtra(AirGrabOverlayService.EXTRA_IS_RUNNING, false)
+                        runOnUiThread {
+                            airGestureChannel?.invokeMethod("onBackgroundAirServiceStateChanged", running)
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(AirGrabOverlayService.ACTION_AIR_GRAB_CAPTURED)
+            addAction(AirGrabOverlayService.ACTION_SERVICE_STATE_CHANGED)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        airGrabReceiver = receiver
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_MEDIA_PROJECTION) {
+            val pending = pendingMediaProjectionResult
+            pendingMediaProjectionResult = null
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val svcIntent = Intent(this, AirGrabOverlayService::class.java).apply {
+                    action = AirGrabOverlayService.ACTION_START
+                    putExtra(AirGrabOverlayService.EXTRA_RESULT_CODE, resultCode)
+                    putExtra(AirGrabOverlayService.EXTRA_RESULT_DATA, data)
+                }
+                ContextCompat.startForegroundService(this, svcIntent)
+                pending?.success(true)
+            } else {
+                pending?.success(false)
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onDestroy() {
+        try {
+            airGrabReceiver?.let { unregisterReceiver(it) }
+        } catch (_: Exception) {}
+        airGrabReceiver = null
+        airGestureChannel = null
         try {
             airGestureManager?.dispose()
             airGestureManager = null
@@ -893,6 +1048,90 @@ class MainActivity : FlutterActivity() {
                 multicastLock?.release()
             }
         } catch (_: Exception) {}
+        try {
+            thumbnailExecutor.shutdownNow()
+        } catch (_: Exception) {}
         super.onDestroy()
+    }
+
+    private fun extractMediaThumbnail(path: String, isVideo: Boolean, maxSize: Int): ByteArray? {
+        var bitmap: Bitmap? = null
+        var scaled: Bitmap? = null
+        try {
+            val isContentUri = path.startsWith("content://")
+
+            if (isContentUri && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    bitmap = contentResolver.loadThumbnail(Uri.parse(path), Size(maxSize, maxSize), null)
+                } catch (_: Exception) {
+                    bitmap = null
+                }
+            }
+
+            if (bitmap == null && isVideo) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    if (isContentUri) {
+                        retriever.setDataSource(this, Uri.parse(path))
+                    } else {
+                        retriever.setDataSource(path)
+                    }
+                    bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            -1L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            maxSize,
+                            maxSize,
+                        )
+                    } else {
+                        retriever.getFrameAtTime(-1L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                } finally {
+                    try {
+                        retriever.release()
+                    } catch (_: Exception) {}
+                }
+            } else if (bitmap == null && isContentUri) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(Uri.parse(path))?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                }
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                var sampleSize = 1
+                while (maxDim / sampleSize > maxSize * 2) {
+                    sampleSize *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                contentResolver.openInputStream(Uri.parse(path))?.use { stream ->
+                    bitmap = BitmapFactory.decodeStream(stream, null, opts)
+                }
+            }
+
+            val raw = bitmap ?: return null
+            val longest = maxOf(raw.width, raw.height)
+            val target = if (longest > maxSize && longest > 0) {
+                val scale = maxSize.toFloat() / longest.toFloat()
+                val w = (raw.width * scale).toInt().coerceAtLeast(1)
+                val h = (raw.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(raw, w, h, true).also {
+                    if (it !== raw) scaled = it
+                }
+            } else {
+                raw
+            }
+
+            val out = ByteArrayOutputStream()
+            target.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            return out.toByteArray()
+        } catch (_: Exception) {
+            return null
+        } finally {
+            try {
+                scaled?.recycle()
+            } catch (_: Exception) {}
+            try {
+                bitmap?.recycle()
+            } catch (_: Exception) {}
+        }
     }
 }
