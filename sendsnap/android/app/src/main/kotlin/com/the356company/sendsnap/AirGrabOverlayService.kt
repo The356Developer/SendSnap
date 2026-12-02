@@ -28,6 +28,7 @@ import android.os.VibratorManager
 import android.util.DisplayMetrics
 import android.util.Size
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -153,9 +154,9 @@ class AirGrabOverlayService : Service(), LifecycleOwner {
         }, mainHandler)
 
         setupVirtualDisplay(projection)
-        startCameraAndLandmarker()
         isRunning = true
         broadcastState(true)
+        startCameraAndLandmarker()
         return START_NOT_STICKY
     }
 
@@ -173,7 +174,10 @@ class AirGrabOverlayService : Service(), LifecycleOwner {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(
+        title: String = "SendSnap Air Grab is active",
+        text: String = "View any photo and close your fist to grab it for your paired device."
+    ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             putExtra(SendSnapTileService.EXTRA_OPEN_PAIRING, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -197,12 +201,35 @@ class AirGrabOverlayService : Service(), LifecycleOwner {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_qs_sendsnap)
-            .setContentTitle("SendSnap Air Grab is active")
-            .setContentText("View any photo and close your fist to grab it for your paired device.")
+            .setContentTitle(title)
+            .setContentText(text)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(openPending)
             .addAction(0, "Stop", stopPending)
             .build()
+    }
+
+    private fun showGrabbedFeedback() {
+        Toast.makeText(
+            applicationContext,
+            "Grabbed! Open your hand at your paired device to drop",
+            Toast.LENGTH_SHORT
+        ).show()
+
+        val nm = getSystemService(NotificationManager::class.java)
+        nm?.notify(
+            NOTIFICATION_ID,
+            buildNotification(
+                title = "Image grabbed! Ready to drop",
+                text = "Open your hand at your paired device to send."
+            )
+        )
+        mainHandler.postDelayed({
+            if (isRunning) {
+                nm?.notify(NOTIFICATION_ID, buildNotification())
+            }
+        }, 6000L)
     }
 
     private fun createNotificationChannel() {
@@ -312,23 +339,23 @@ class AirGrabOverlayService : Service(), LifecycleOwner {
                                 analyzer
                             )
                         } catch (_: Throwable) {
-                            stopSelfCleanly()
+                            mainHandler.post { stopSelfCleanly() }
                         }
                     }, ContextCompat.getMainExecutor(applicationContext))
                 }
             } catch (_: Throwable) {
-                stopSelfCleanly()
+                mainHandler.post { stopSelfCleanly() }
             }
         }
     }
 
     private fun processImageProxy(imageProxy: ImageProxy) {
         try {
+            if (!isRunning) return
             val nowMs = SystemClock.uptimeMillis()
             if (nowMs - lastProcessedTimeMs < 90L) return
             lastProcessedTimeMs = nowMs
 
-            val landmarker = synchronized(lock) { handLandmarker } ?: return
             val bitmap = imageProxy.toBitmap()
             val matrix = Matrix().apply {
                 val rotation = imageProxy.imageInfo.rotationDegrees.toFloat()
@@ -340,7 +367,11 @@ class AirGrabOverlayService : Service(), LifecycleOwner {
             )
             if (transformed !== bitmap) bitmap.recycle()
             val mpImage = BitmapImageBuilder(transformed).build()
-            landmarker.detectAsync(mpImage, nowMs)
+            synchronized(lock) {
+                if (isRunning) {
+                    handLandmarker?.detectAsync(mpImage, nowMs)
+                }
+            }
         } catch (_: Throwable) {
         } finally {
             imageProxy.close()
@@ -441,6 +472,7 @@ class AirGrabOverlayService : Service(), LifecycleOwner {
             cropped.recycle()
 
             triggerHapticFeedback()
+            showGrabbedFeedback()
             sendBroadcast(
                 Intent(ACTION_AIR_GRAB_CAPTURED).apply {
                     setPackage(packageName)
@@ -455,19 +487,20 @@ class AirGrabOverlayService : Service(), LifecycleOwner {
 
     private fun triggerHapticFeedback() {
         try {
+            val pattern = longArrayOf(0L, 60L, 60L, 90L)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
                 vm.defaultVibrator.vibrate(
-                    VibrationEffect.createOneShot(70L, VibrationEffect.DEFAULT_AMPLITUDE)
+                    VibrationEffect.createWaveform(pattern, -1)
                 )
             } else {
                 @Suppress("DEPRECATION")
                 val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    v.vibrate(VibrationEffect.createOneShot(70L, VibrationEffect.DEFAULT_AMPLITUDE))
+                    v.vibrate(VibrationEffect.createWaveform(pattern, -1))
                 } else {
                     @Suppress("DEPRECATION")
-                    v.vibrate(70L)
+                    v.vibrate(pattern, -1)
                 }
             }
         } catch (_: Exception) {}

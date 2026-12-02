@@ -64,6 +64,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   StreamSubscription<AirGestureFrame>? _airFrameSub;
   bool _isHandDetected = false;
   bool _isAirTrackingStarting = false;
+  bool _isExternalBgAirGrabRunning = false;
   bool _airCameraDenied = false;
   DateTime? _airRetryNotBefore;
   Timer? _airRetryTimer;
@@ -93,6 +94,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (!mounted) return;
       _airGestureService.onOpenPairing = _openPairingSheet;
       _airGestureService.onBackgroundAirGrabCaptured = _onExternalAirGrabCaptured;
+      _airGestureService.onBackgroundAirServiceStateChanged = (running) {
+        if (!mounted) return;
+        setState(() {
+          _isExternalBgAirGrabRunning = running;
+        });
+        final devProv = Provider.of<DeviceProvider>(context, listen: false);
+        final transProv = Provider.of<TransferProvider>(context, listen: false);
+        _syncBackgroundAirTracking(devProv, transProv);
+      };
+      if (Platform.isAndroid) {
+        unawaited(
+          _airGestureService.isBackgroundAirGrabRunning().then((running) {
+            if (mounted && running != _isExternalBgAirGrabRunning) {
+              setState(() {
+                _isExternalBgAirGrabRunning = running;
+              });
+            }
+          }),
+        );
+      }
       final devProv = Provider.of<DeviceProvider>(context, listen: false);
       final transProv = Provider.of<TransferProvider>(context, listen: false);
       devProv.onPortalEvent = _handleIncomingPortalEvent;
@@ -166,6 +187,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!devProv.isDiscovering) {
       unawaited(devProv.startActiveDiscovery());
     }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Grabbed $previewName — open your hand on your paired device to drop.',
+        ),
+        duration: const Duration(seconds: 3),
+      ),
+    );
 
     unawaited(
       devProv.stageAirGrab(
@@ -2959,6 +2989,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     DeviceProvider devProv,
     TransferProvider transProv,
   ) {
+    if (_isExternalBgAirGrabRunning) return false;
     return _appResumed &&
         !transProv.isTransferRouteOpen &&
         ((devProv.isDiscovering && _selectedFiles.isNotEmpty) ||
@@ -3197,36 +3228,113 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bool isAirActive = devProv.isHoldingAirSession ||
         (devProv.isAdvertising && devProv.activeIncomingAirSession != null);
     final bool isAirLit = _isHandDetected || isAirActive;
+    final String? heldName = _stagedAirFiles.isNotEmpty
+        ? p.basename(_stagedAirFiles.first.path)
+        : (_selectedFiles.isNotEmpty
+            ? p.basename(_selectedFiles.first.path)
+            : null);
 
     return Positioned.fill(
-      child: IgnorePointer(
-        child: AnimatedOpacity(
-          opacity: isAirLit ? 1.0 : 0.0,
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutCubic,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 260),
-            decoration: BoxDecoration(
-              border: Border.all(
-                color: AppColors.secondary.withValues(
-                  alpha: isAirActive ? 0.78 : 0.36,
-                ),
-                width: isAirActive ? 3.5 : 2.0,
-              ),
-              gradient: RadialGradient(
-                center: Alignment.center,
-                radius: 0.95,
-                colors: [
-                  Colors.transparent,
-                  AppColors.secondary.withValues(
-                    alpha: isAirActive ? 0.22 : 0.08,
+      child: Stack(
+        children: [
+          IgnorePointer(
+            child: AnimatedOpacity(
+              opacity: isAirLit ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 260),
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: AppColors.secondary.withValues(
+                      alpha: isAirActive ? 0.78 : 0.36,
+                    ),
+                    width: isAirActive ? 3.5 : 2.0,
                   ),
-                ],
-                stops: const [0.58, 1.0],
+                  gradient: RadialGradient(
+                    center: Alignment.center,
+                    radius: 0.95,
+                    colors: [
+                      Colors.transparent,
+                      AppColors.secondary.withValues(
+                        alpha: isAirActive ? 0.22 : 0.08,
+                      ),
+                    ],
+                    stops: const [0.58, 1.0],
+                  ),
+                ),
               ),
             ),
           ),
-        ),
+          if (devProv.isHoldingAirSession)
+            SafeArea(
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 10, left: 16, right: 16),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary,
+                        borderRadius: BorderRadius.circular(24),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.25),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.back_hand_rounded,
+                            color: Colors.white,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              heldName != null
+                                  ? 'Grabbed "$heldName" • Open hand at paired device'
+                                  : 'Air Grab ready • Open hand at paired device',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          GestureDetector(
+                            onTap: () {
+                              _airGrabStartedAt = null;
+                              _stagedAirFiles = [];
+                              unawaited(devProv.cancelAirGrab());
+                              _portalClient.sendDragCancel();
+                            },
+                            child: const Icon(
+                              Icons.close_rounded,
+                              color: Colors.white,
+                              size: 18,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

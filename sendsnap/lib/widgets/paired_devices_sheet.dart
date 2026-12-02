@@ -89,6 +89,9 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
         await Permission.notification.request();
       }
 
+      // Stop any in-app AirGestureService instance before starting the
+      // foreground service so MediaPipe/CameraX never contend on the front camera.
+      await widget.airGestureService.stop();
       final started = await widget.airGestureService.startBackgroundAirGrab();
       if (mounted) {
         setState(() => _bgAirGrabRunning = started);

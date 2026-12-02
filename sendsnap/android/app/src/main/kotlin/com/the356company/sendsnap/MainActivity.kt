@@ -898,6 +898,10 @@ class MainActivity : FlutterActivity() {
                     result.success(manager.isSupported())
                 }
                 "start" -> {
+                    if (AirGrabOverlayService.isRunning) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
                     manager.start(
                         onFrame = { frameMap ->
                             runOnUiThread {
@@ -933,6 +937,7 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                         return@setMethodCallHandler
                     }
+                    manager.stop()
                     pendingMediaProjectionResult = result
                     val projMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                     @Suppress("DEPRECATION")
