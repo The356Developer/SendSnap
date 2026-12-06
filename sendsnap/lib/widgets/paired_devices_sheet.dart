@@ -56,7 +56,7 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
   }
 
   Future<void> _loadBgState() async {
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid && !Platform.isWindows) return;
     final running = await widget.airGestureService.isBackgroundAirGrabRunning();
     if (mounted) {
       setState(() => _bgAirGrabRunning = running);
@@ -64,7 +64,7 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
   }
 
   Future<void> _toggleBackgroundAirGrab(bool enable) async {
-    if (_togglingBgAir || !Platform.isAndroid) return;
+    if (_togglingBgAir || (!Platform.isAndroid && !Platform.isWindows)) return;
     setState(() => _togglingBgAir = true);
     try {
       if (!enable) {
@@ -73,24 +73,26 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
         return;
       }
 
-      final camGranted = await PermissionService().requestCameraPermission();
-      if (!camGranted) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Camera permission is required for View & Grab.'),
-            ),
-          );
+      if (Platform.isAndroid) {
+        final camGranted = await PermissionService().requestCameraPermission();
+        if (!camGranted) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Camera permission is required for View & Grab.'),
+              ),
+            );
+          }
+          return;
         }
-        return;
-      }
 
-      if (await Permission.notification.isDenied) {
-        await Permission.notification.request();
+        if (await Permission.notification.isDenied) {
+          await Permission.notification.request();
+        }
       }
 
       // Stop any in-app AirGestureService instance before starting the
-      // foreground service so MediaPipe/CameraX never contend on the front camera.
+      // background service so the camera never contends.
       await widget.airGestureService.stop();
       final started = await widget.airGestureService.startBackgroundAirGrab();
       if (mounted) {
@@ -98,9 +100,20 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
         if (started) {
           HapticFeedback.mediumImpact();
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
+            SnackBar(
               content: Text(
-                'View & Grab active! Open any photo and close your fist to grab it.',
+                Platform.isWindows
+                    ? 'View & Grab active! Open any photo or window and close your fist to grab it.'
+                    : 'View & Grab active! Open any photo and close your fist to grab it.',
+              ),
+            ),
+          );
+        } else if (Platform.isWindows) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                widget.airGestureService.lastDesktopError ??
+                    'Could not start webcam for View & Grab.',
               ),
             ),
           );
@@ -195,8 +208,8 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
                 shrinkWrap: true,
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
                 children: [
-                  if (Platform.isAndroid) ...[
-                    _buildAndroidAirGrabCard(context),
+                  if (Platform.isAndroid || Platform.isWindows) ...[
+                    _buildViewAndGrabCard(context),
                     const SizedBox(height: 16),
                   ],
                   Text(
@@ -265,7 +278,7 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
     );
   }
 
-  Widget _buildAndroidAirGrabCard(BuildContext context) {
+  Widget _buildViewAndGrabCard(BuildContext context) {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -301,38 +314,52 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Keep Air Grab armed while viewing photos in Gallery or any app. Close your fist to grab, then open your hand at your paired device.',
+            Platform.isWindows
+                ? 'Keep Air Grab armed even when minimized to the system tray. Open any photo or window on your PC and close your fist to grab it for your paired device.'
+                : 'Keep Air Grab armed while viewing photos in Gallery or any app. Close your fist to grab, then open your hand at your paired device.',
             style: TextStyle(
               fontSize: 12,
               color: AppColors.textSecondaryOf(context),
             ),
           ),
-          const SizedBox(height: 10),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                visualDensity: VisualDensity.compact,
-              ),
-              icon: const Icon(Icons.add_to_home_screen_rounded, size: 17),
-              label: const Text('Add Quick Settings Tile'),
-              onPressed: () async {
-                final added =
-                    await widget.airGestureService.requestQuickSettingsTile();
-                if (!context.mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      added
-                          ? 'SendSnap Air tile added to Quick Settings!'
-                          : 'Swipe down your Quick Settings panel and tap Edit to pin "SendSnap Air".',
+          if (Platform.isAndroid) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.add_to_home_screen_rounded, size: 17),
+                label: const Text('Add Quick Settings Tile'),
+                onPressed: () async {
+                  final added =
+                      await widget.airGestureService.requestQuickSettingsTile();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        added
+                            ? 'SendSnap Air tile added to Quick Settings!'
+                            : 'Swipe down your Quick Settings panel and tap Edit to pin "SendSnap Air".',
+                      ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
-          ),
+          ] else if (Platform.isWindows) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Tip: You can also toggle this anytime from the SendSnap taskbar tray icon.',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: AppColors.textSecondaryOf(context),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
         ],
       ),
     );

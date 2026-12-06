@@ -12,6 +12,9 @@ class TrayAndWindowService with TrayListener, WindowListener {
 
   bool _initialized = false;
   bool _isAutostart = false;
+  bool _viewAndGrabActive = false;
+
+  Future<void> Function(bool enable)? onToggleViewAndGrab;
 
   static bool get isDesktop =>
       Platform.isWindows || Platform.isMacOS || Platform.isLinux;
@@ -75,6 +78,21 @@ class TrayAndWindowService with TrayListener, WindowListener {
     }
   }
 
+  Future<void> setViewAndGrabActive(bool active) async {
+    if (!isDesktop || _viewAndGrabActive == active) return;
+    _viewAndGrabActive = active;
+    try {
+      await trayManager.setToolTip(
+        active
+            ? 'SendSnap - View & Grab Active'
+            : 'SendSnap - Ready to share',
+      );
+      await updateContextMenu();
+    } catch (e) {
+      debugPrint('[TrayAndWindowService] setViewAndGrabActive error: $e');
+    }
+  }
+
   Future<void> updateContextMenu() async {
     try {
       final autostartEnabled = await isAutostartEnabled();
@@ -84,6 +102,12 @@ class TrayAndWindowService with TrayListener, WindowListener {
             key: 'open_app',
             label: 'Open SendSnap',
           ),
+          if (Platform.isWindows)
+            MenuItem.checkbox(
+              key: 'toggle_view_and_grab',
+              label: 'View & Grab Outside App',
+              checked: _viewAndGrabActive,
+            ),
           MenuItem.separator(),
           MenuItem.checkbox(
             key: 'toggle_autostart',
@@ -185,6 +209,12 @@ class TrayAndWindowService with TrayListener, WindowListener {
     switch (menuItem.key) {
       case 'open_app':
         await showWindow();
+        break;
+      case 'toggle_view_and_grab':
+        final targetState = !_viewAndGrabActive;
+        if (onToggleViewAndGrab != null) {
+          await onToggleViewAndGrab!(targetState);
+        }
         break;
       case 'toggle_autostart':
         final current = await isAutostartEnabled();

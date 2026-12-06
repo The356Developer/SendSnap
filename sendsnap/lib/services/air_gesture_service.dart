@@ -3,8 +3,10 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:opencv_dart/opencv_dart.dart' as cv;
 
 import 'air_gesture_classifier.dart';
+import 'tray_and_window_service.dart';
 import 'windows_air_gesture_backend.dart';
 
 class AirGestureService {
@@ -12,6 +14,8 @@ class AirGestureService {
       MethodChannel('com.the356company.sendsnap/air_gesture');
   static const EventChannel _eventChannel =
       EventChannel('com.the356company.sendsnap/air_gesture_events');
+  static const MethodChannel _desktopAirGrabChannel =
+      MethodChannel('com.the356company.sendsnap/desktop_air_grab');
 
   final AirGestureClassifier _classifier;
   final StreamController<AirGestureFrame> _frameController =
@@ -20,10 +24,15 @@ class AirGestureService {
   StreamSubscription<dynamic>? _nativeSubscription;
   WindowsAirGestureBackend? _windowsBackend;
   bool _isRunning = false;
+  bool _desktopBgAirGrabRunning = false;
+  bool _isCapturingDesktopScreen = false;
+  DateTime? _lastDesktopBgGrabAt;
+  Timer? _desktopBgRestartTimer;
 
   void Function()? onOpenPairing;
   void Function(String filePath)? onBackgroundAirGrabCaptured;
   void Function(bool running)? onBackgroundAirServiceStateChanged;
+  bool Function()? shouldSkipExternalScreenCapture;
 
   AirGestureService({AirGestureClassifier? classifier})
       : _classifier = classifier ??
@@ -64,6 +73,9 @@ class AirGestureService {
   }
 
   Future<bool> isBackgroundAirGrabRunning() async {
+    if (Platform.isWindows) {
+      return _desktopBgAirGrabRunning && isRunning;
+    }
     if (!Platform.isAndroid) return false;
     try {
       return await _methodChannel
@@ -75,6 +87,20 @@ class AirGestureService {
   }
 
   Future<bool> startBackgroundAirGrab() async {
+    if (Platform.isWindows) {
+      _desktopBgRestartTimer?.cancel();
+      _desktopBgAirGrabRunning = true;
+      final started = isRunning ? true : await start();
+      if (!started) {
+        _desktopBgAirGrabRunning = false;
+        onBackgroundAirServiceStateChanged?.call(false);
+        unawaited(TrayAndWindowService.instance.setViewAndGrabActive(false));
+        return false;
+      }
+      onBackgroundAirServiceStateChanged?.call(true);
+      unawaited(TrayAndWindowService.instance.setViewAndGrabActive(true));
+      return true;
+    }
     if (!Platform.isAndroid) return false;
     try {
       return await _methodChannel.invokeMethod<bool>('startBackgroundAirGrab') ??
@@ -85,6 +111,14 @@ class AirGestureService {
   }
 
   Future<bool> stopBackgroundAirGrab() async {
+    if (Platform.isWindows) {
+      _desktopBgRestartTimer?.cancel();
+      _desktopBgAirGrabRunning = false;
+      await stop();
+      onBackgroundAirServiceStateChanged?.call(false);
+      unawaited(TrayAndWindowService.instance.setViewAndGrabActive(false));
+      return true;
+    }
     if (!Platform.isAndroid) return false;
     try {
       return await _methodChannel.invokeMethod<bool>('stopBackgroundAirGrab') ??
@@ -217,12 +251,108 @@ class AirGestureService {
     if (!_frameController.isClosed) {
       _frameController.add(frame);
     }
+
+    if (Platform.isWindows &&
+        _desktopBgAirGrabRunning &&
+        frame.triggeredAction == AirGestureAction.grab) {
+      final skipCapture = shouldSkipExternalScreenCapture?.call() ?? false;
+      if (!skipCapture && !_isCapturingDesktopScreen) {
+        final now = DateTime.now();
+        final cooldownElapsed = _lastDesktopBgGrabAt == null ||
+            now.difference(_lastDesktopBgGrabAt!).inMilliseconds >= 1600;
+        if (cooldownElapsed) {
+          _lastDesktopBgGrabAt = now;
+          unawaited(_captureWindowsScreenAndEmit());
+        }
+      }
+    }
+  }
+
+  Future<void> _captureWindowsScreenAndEmit() async {
+    if (_isCapturingDesktopScreen || !Platform.isWindows) return;
+    _isCapturingDesktopScreen = true;
+    cv.Mat? bgra;
+    cv.Mat? bgr;
+    try {
+      final raw = await _desktopAirGrabChannel
+          .invokeMapMethod<String, dynamic>('captureActiveScreen');
+      if (raw == null) return;
+      final width = (raw['width'] as num?)?.toInt() ?? 0;
+      final height = (raw['height'] as num?)?.toInt() ?? 0;
+      final bytes = raw['bytes'] as Uint8List?;
+      if (width <= 0 || height <= 0 || bytes == null || bytes.isEmpty) return;
+
+      bgra = cv.Mat.create(
+        rows: height,
+        cols: width,
+        type: cv.MatType.CV_8UC4,
+      );
+      if (bytes.length != bgra.data.length) return;
+      bgra.data.setAll(0, bytes);
+      bgr = cv.cvtColor(bgra, cv.COLOR_BGRA2BGR);
+      final (encodedOk, pngBytes) = await cv.imencodeAsync('.png', bgr);
+      if (!encodedOk || pngBytes.isEmpty) return;
+
+      final captureDir = Directory(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}sendsnap_air_grab_captures',
+      );
+      if (!captureDir.existsSync()) {
+        captureDir.createSync(recursive: true);
+      }
+
+      final outFile = File(
+        '${captureDir.path}${Platform.pathSeparator}air_grab_${DateTime.now().millisecondsSinceEpoch}.png',
+      );
+      await outFile.writeAsBytes(pngBytes, flush: true);
+
+      try {
+        final existing = captureDir
+            .listSync()
+            .whereType<File>()
+            .toList()
+          ..sort((a, b) => b.path.compareTo(a.path));
+        for (final stale in existing.skip(10)) {
+          try {
+            stale.deleteSync();
+          } catch (_) {}
+        }
+      } catch (_) {}
+
+      try {
+        await _desktopAirGrabChannel.invokeMethod<bool>(
+          'showGrabFeedback',
+          const {
+            'message': 'Grabbed! Open your hand at your paired device to drop.',
+          },
+        );
+      } catch (_) {}
+
+      onBackgroundAirGrabCaptured?.call(outFile.path);
+    } catch (e) {
+      debugPrint('[AirGestureService] Desktop screen capture error: $e');
+    } finally {
+      bgra?.dispose();
+      bgr?.dispose();
+      _isCapturingDesktopScreen = false;
+    }
   }
 
   void _emitStreamError(Object error) {
     debugPrint('[AirGestureService] Stream error: $error');
     if (_usesDesktopBackend) {
       _isRunning = _windowsBackend?.isRunning ?? false;
+      if (Platform.isWindows && _desktopBgAirGrabRunning && !_isRunning) {
+        _desktopBgRestartTimer?.cancel();
+        _desktopBgRestartTimer = Timer(const Duration(seconds: 3), () async {
+          if (!_desktopBgAirGrabRunning) return;
+          final restarted = await start();
+          if (!restarted && _desktopBgAirGrabRunning) {
+            _desktopBgAirGrabRunning = false;
+            onBackgroundAirServiceStateChanged?.call(false);
+            unawaited(TrayAndWindowService.instance.setViewAndGrabActive(false));
+          }
+        });
+      }
     }
     if (!_frameController.isClosed) {
       _frameController.addError(error);
@@ -249,6 +379,9 @@ class AirGestureService {
   }
 
   Future<void> dispose() async {
+    _desktopBgRestartTimer?.cancel();
+    _desktopBgAirGrabRunning = false;
+    unawaited(TrayAndWindowService.instance.setViewAndGrabActive(false));
     await stop();
     if (_usesDesktopBackend) {
       try {

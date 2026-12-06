@@ -27,6 +27,8 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   direct_p2p_bridge_ = std::make_unique<WindowsDirectP2pBridge>(
       flutter_controller_->engine()->messenger(), GetHandle());
+  air_grab_bridge_ = std::make_unique<WindowsAirGrabBridge>(
+      flutter_controller_->engine()->messenger(), GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -42,6 +44,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  air_grab_bridge_.reset();
   direct_p2p_bridge_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

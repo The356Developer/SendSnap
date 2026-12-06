@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "win32_window.h"
+#include "windows_air_grab.h"
 #include "windows_direct_p2p.h"
 
 // A window that does nothing but host a Flutter view.
@@ -32,6 +33,9 @@ class FlutterWindow : public Win32Window {
 
   // Native Windows Wi-Fi Direct hotspot + BLE discovery bridge.
   std::unique_ptr<WindowsDirectP2pBridge> direct_p2p_bridge_;
+
+  // Native Windows background View & Grab screen capture and toast bridge.
+  std::unique_ptr<WindowsAirGrabBridge> air_grab_bridge_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

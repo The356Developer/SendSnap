@@ -27,6 +27,7 @@ import '../services/file_handler.dart';
 import '../services/local_storage_service.dart';
 import '../services/permission_service.dart';
 import '../services/portal_stream_client.dart';
+import '../services/tray_and_window_service.dart';
 import '../widgets/ambient_background.dart';
 import '../widgets/bouncing_card.dart';
 import '../widgets/device_avatar.dart';
@@ -96,6 +97,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (!mounted) return;
       _airGestureService.onOpenPairing = _openPairingSheet;
       _airGestureService.onBackgroundAirGrabCaptured = _onExternalAirGrabCaptured;
+      _airGestureService.shouldSkipExternalScreenCapture = () {
+        if (!mounted || !_appResumed) return false;
+        final devProv = Provider.of<DeviceProvider>(context, listen: false);
+        return (devProv.isDiscovering && _selectedFiles.isNotEmpty) ||
+            devProv.isAdvertising;
+      };
       _airGestureService.onBackgroundAirServiceStateChanged = (running) {
         if (!mounted) return;
         setState(() {
@@ -105,7 +112,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final transProv = Provider.of<TransferProvider>(context, listen: false);
         _syncBackgroundAirTracking(devProv, transProv);
       };
-      if (Platform.isAndroid) {
+      if (Platform.isWindows) {
+        TrayAndWindowService.instance.onToggleViewAndGrab = (enable) async {
+          if (enable) {
+            await _airGestureService.startBackgroundAirGrab();
+          } else {
+            await _airGestureService.stopBackgroundAirGrab();
+          }
+        };
+      }
+      if (Platform.isAndroid || Platform.isWindows) {
         unawaited(
           _airGestureService.isBackgroundAirGrabRunning().then((running) {
             if (mounted && running != _isExternalBgAirGrabRunning) {
@@ -259,6 +275,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (Platform.isWindows) {
+      TrayAndWindowService.instance.onToggleViewAndGrab = null;
+    }
     _airRetryTimer?.cancel();
     _airFrameSub?.cancel();
     unawaited(_airGestureService.dispose());
@@ -3022,6 +3041,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       unawaited(devProv.claimIncomingAirSession());
     }
 
+    if (_isExternalBgAirGrabRunning) {
+      if (Platform.isWindows) {
+        _airFrameSub ??= _airGestureService.frames.listen(
+          _onBackgroundAirFrame,
+          onError: (Object error) {
+            debugPrint('[HomeScreen] Air gesture stream error: $error');
+          },
+        );
+      }
+      return;
+    }
+
     final shouldTrack = _shouldRunBackgroundAirTracking(devProv, transProv);
     final retryAllowed = _airRetryNotBefore == null ||
         !DateTime.now().isBefore(_airRetryNotBefore!);
@@ -3264,7 +3295,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bool showDesktopStatus =
         (Platform.isWindows || Platform.isLinux) &&
         !devProv.isHoldingAirSession &&
-        _shouldRunBackgroundAirTracking(devProv, transProv);
+        (_isExternalBgAirGrabRunning ||
+            _shouldRunBackgroundAirTracking(devProv, transProv));
     final String? heldName = _stagedAirFiles.isNotEmpty
         ? p.basename(_stagedAirFiles.first.path)
         : (_selectedFiles.isNotEmpty
@@ -3383,6 +3415,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     TransferProvider transProv,
   ) {
     final isSender = devProv.isDiscovering && _selectedFiles.isNotEmpty;
+    final isReceiver = devProv.isAdvertising;
+    final isExternalViewGrab =
+        _isExternalBgAirGrabRunning && !isSender && !isReceiver;
     final hasError = _desktopAirError != null && !_airGestureService.isRunning;
 
     final String text;
@@ -3399,7 +3434,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       icon = Icons.videocam_off_rounded;
     } else if (_airGestureService.isRunning) {
       if (_isHandDetected) {
-        if (isSender) {
+        if (isSender || isExternalViewGrab) {
           text = _lastAirPosture == HandPosture.open
               ? 'Open palm detected • Close fist to grab'
               : (_lastAirPosture == HandPosture.fist
@@ -3411,9 +3446,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         bgColor = AppColors.secondary.withValues(alpha: 0.92);
         icon = Icons.pan_tool_rounded;
       } else {
-        text = isSender
-            ? 'Air Camera on • Show open palm, then close fist'
-            : 'Air Camera on • Open palm to catch';
+        text = isExternalViewGrab
+            ? 'View & Grab active • Close fist over any screen to grab'
+            : (isSender
+                ? 'Air Camera on • Show open palm, then close fist'
+                : 'Air Camera on • Open palm to catch');
         bgColor = const Color(0xFF1A2233).withValues(alpha: 0.90);
         icon = Icons.videocam_rounded;
       }
