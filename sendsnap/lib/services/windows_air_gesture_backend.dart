@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:hand_detection/hand_detection.dart' as hd;
+import 'package:flutter/services.dart';
+import 'package:hand_detection/hand_detection_native.dart' as hd;
 import 'package:opencv_dart/opencv_dart.dart' as cv;
 
 import 'air_gesture_classifier.dart';
@@ -23,9 +24,9 @@ class WindowsAirGestureBackend {
   static const int _targetIntervalMs = 80;
   static const int _maxConsecutiveFailures = 30;
   static const int _maxCameraIndices = 5;
-  static const int _probeFrameAttempts = 8;
+  static const int _probeFrameAttempts = 10;
+  static const int _probeTimeoutMs = 1500;
   static const int _preferredWidth = 640;
-  static const int _preferredHeight = 480;
 
   hd.HandDetector? _detector;
   cv.VideoCapture? _capture;
@@ -37,8 +38,49 @@ class WindowsAirGestureBackend {
   bool _isRunning = false;
   bool _isDisposed = false;
   int _sessionToken = 0;
+  String? _lastError;
+  String? _activeCameraInfo;
+  bool _loggedFirstFrame = false;
+  bool _loggedFirstHand = false;
 
   bool get isRunning => _isRunning;
+  String? get lastError => _lastError;
+  String? get activeCameraInfo => _activeCameraInfo;
+
+  void _log(String message, {bool reset = false}) {
+    debugPrint('[WindowsAirGestureBackend] $message');
+    try {
+      final logFile = File(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}sendsnap_air_gesture.log',
+      );
+      final line = '${DateTime.now().toIso8601String()} $message\n';
+      if (reset) {
+        logFile.writeAsStringSync(line, flush: true);
+      } else {
+        logFile.writeAsStringSync(line, mode: FileMode.append, flush: true);
+      }
+    } catch (_) {}
+  }
+
+  Future<hd.HandDetector> _createDetector() async {
+    const palmPath =
+        'packages/hand_detection/assets/models/hand_detection.tflite';
+    const landmarkPath =
+        'packages/hand_detection/assets/models/hand_landmark_full.tflite';
+    final palmData = await rootBundle.load(palmPath);
+    final landmarkData = await rootBundle.load(landmarkPath);
+    final detector = hd.HandDetector();
+    await detector.initializeFromBuffers(
+      palmDetectionBytes: palmData.buffer.asUint8List(),
+      handLandmarkBytes: landmarkData.buffer.asUint8List(),
+      mode: hd.HandMode.boxesAndLandmarks,
+      maxDetections: 1,
+      detectorConf: 0.4,
+      minLandmarkScore: 0.4,
+      enableTracking: true,
+    );
+    return detector;
+  }
 
   Future<bool> isSupported() async {
     if (_isDisposed) return false;
@@ -94,16 +136,16 @@ class WindowsAirGestureBackend {
 
     final token = ++_sessionToken;
     _isStarting = true;
+    _lastError = null;
+    _activeCameraInfo = null;
+    _loggedFirstFrame = false;
+    _loggedFirstHand = false;
+    _log('Starting desktop Air Gesture session', reset: true);
     cv.VideoCapture? openedCapture;
 
     try {
-      final detector = _detector ??= await hd.HandDetector.create(
-        mode: hd.HandMode.boxesAndLandmarks,
-        maxDetections: 1,
-        detectorConf: 0.4,
-        minLandmarkScore: 0.4,
-        enableTracking: true,
-      );
+      final detector = _detector ??= await _createDetector();
+      _log('HandDetector ready');
       if (_isDisposed) {
         _detector = null;
         try {
@@ -125,6 +167,9 @@ class WindowsAirGestureBackend {
       }
       if (openedCapture == null || !openedCapture.isOpened) {
         _disposeCapture(openedCapture);
+        _lastError ??=
+            'No working webcam found (check Windows Camera privacy or close other camera apps)';
+        _log('Failed to open any webcam: $_lastError');
         return false;
       }
       if (token != _sessionToken) {
@@ -135,6 +180,8 @@ class WindowsAirGestureBackend {
       _cachedSupported = true;
       _capture = openedCapture;
       _isRunning = true;
+      _lastError = null;
+      _log('Webcam capture started ($_activeCameraInfo)');
 
       _loopFuture = _captureLoop(
         token: token,
@@ -145,7 +192,8 @@ class WindowsAirGestureBackend {
       );
       return true;
     } catch (e) {
-      debugPrint('[WindowsAirGestureBackend] start error: $e');
+      _lastError = 'Air Gesture failed: $e';
+      _log('start error: $e');
       _disposeCapture(openedCapture);
       if (identical(_capture, openedCapture)) {
         _capture = null;
@@ -184,6 +232,8 @@ class WindowsAirGestureBackend {
           consecutiveFailures++;
           if (consecutiveFailures >= _maxConsecutiveFailures) {
             _isRunning = false;
+            _lastError = 'Webcam stopped delivering frames.';
+            _log('Capture stopped: $_lastError');
             onError?.call(StateError('Webcam stopped delivering frames.'));
             break;
           }
@@ -194,6 +244,12 @@ class WindowsAirGestureBackend {
         }
 
         consecutiveFailures = 0;
+        if (!_loggedFirstFrame) {
+          _loggedFirstFrame = true;
+          _log(
+            'First frame received: ${readMat.cols}x${readMat.rows} ch=${readMat.channels}',
+          );
+        }
 
         cv.Mat working = readMat;
         if (working.channels == 4) {
@@ -235,6 +291,10 @@ class WindowsAirGestureBackend {
           fallbackWidth: mirrored.cols,
           fallbackHeight: mirrored.rows,
         );
+        if (landmarks.length >= 21 && !_loggedFirstHand) {
+          _loggedFirstHand = true;
+          _log('Hand landmarks detected! score=${hand?.score}');
+        }
 
         onFrame(
           detected: landmarks.length >= 21,
@@ -311,17 +371,16 @@ class WindowsAirGestureBackend {
         ? <int?>[cv.CAP_DSHOW, cv.CAP_MSMF, null]
         : (Platform.isLinux ? <int?>[cv.CAP_V4L2, null] : <int?>[null]);
 
-    cv.VideoCapture? uniformFallback;
-    cv.VideoCapture? monoFallback;
+    (int index, int? backend)? uniformCandidate;
+    (int index, int? backend)? monoCandidate;
 
     // Probe camera indices and backends, verifying that the device actually
     // delivers frames so IR cameras (Windows Hello) or inactive virtual cams
-    // on index 0 do not shadow the real RGB webcam.
+    // on index 0 do not shadow the real RGB webcam. Avoid holding an open
+    // fallback handle while testing other backends on the same physical device.
     for (var index = 0; index < _maxCameraIndices; index++) {
       for (final backend in backends) {
         if (_isDisposed || (token != null && token != _sessionToken)) {
-          _disposeCapture(uniformFallback);
-          _disposeCapture(monoFallback);
           return null;
         }
 
@@ -339,60 +398,69 @@ class WindowsAirGestureBackend {
             continue;
           }
 
-          try {
-            cap.set(cv.CAP_PROP_FRAME_WIDTH, _preferredWidth.toDouble());
-            cap.set(cv.CAP_PROP_FRAME_HEIGHT, _preferredHeight.toDouble());
-          } catch (_) {}
-
           final probe = await _probeFirstFrame(cap, token: token);
           if (_isDisposed || (token != null && token != _sessionToken)) {
             _disposeCapture(cap);
-            _disposeCapture(uniformFallback);
-            _disposeCapture(monoFallback);
             return null;
           }
 
           if (probe == null) {
-            debugPrint(
-              '[WindowsAirGestureBackend] Device $index (backend $backend) opened but delivered no frames.',
+            _log(
+              'Device $index (backend $backend) opened but delivered no frames.',
             );
             _disposeCapture(cap);
             continue;
           }
 
           if (probe.channels >= 3 && probe.hasVariance) {
-            _disposeCapture(uniformFallback);
-            _disposeCapture(monoFallback);
+            _activeCameraInfo = 'index=$index backend=$backend';
+            _log(
+              'Selected camera index=$index backend=$backend ch=${probe.channels}',
+            );
             return cap;
           }
 
-          if (probe.channels >= 3 && uniformFallback == null) {
-            uniformFallback = cap;
-            // Avoid probing another backend on the same physical device while
-            // holding this capture handle open.
-            break;
-          }
-
-          if (probe.channels == 1 && monoFallback == null) {
-            monoFallback = cap;
-            break;
+          if (probe.channels >= 3 && uniformCandidate == null) {
+            uniformCandidate = (index, backend);
+            _log(
+              'Recorded uniform 3ch fallback index=$index backend=$backend',
+            );
+          } else if (probe.channels == 1 && monoCandidate == null) {
+            monoCandidate = (index, backend);
+            _log('Recorded 1ch fallback index=$index backend=$backend');
           }
 
           _disposeCapture(cap);
         } catch (e) {
           _disposeCapture(cap);
-          debugPrint(
-            '[WindowsAirGestureBackend] Open device $index (backend $backend) failed: $e',
-          );
+          _log('Open device $index (backend $backend) failed: $e');
         }
       }
     }
 
-    if (uniformFallback != null) {
-      _disposeCapture(monoFallback);
-      return uniformFallback;
+    final fallback = uniformCandidate ?? monoCandidate;
+    if (fallback == null) {
+      return null;
     }
-    return monoFallback;
+
+    try {
+      final cap = fallback.$2 != null
+          ? await cv.VideoCaptureAsync.fromDeviceAsync(
+              fallback.$1,
+              apiPreference: fallback.$2!,
+            )
+          : await cv.VideoCaptureAsync.fromDeviceAsync(fallback.$1);
+      if (cap.isOpened) {
+        _activeCameraInfo =
+            'index=${fallback.$1} backend=${fallback.$2} (fallback)';
+        _log('Opened fallback camera $_activeCameraInfo');
+        return cap;
+      }
+      _disposeCapture(cap);
+    } catch (e) {
+      _log('Reopen fallback camera failed: $e');
+    }
+    return null;
   }
 
   Future<({int channels, bool hasVariance})?> _probeFirstFrame(
@@ -400,7 +468,11 @@ class WindowsAirGestureBackend {
     int? token,
   }) async {
     ({int channels, bool hasVariance})? lastValid;
-    for (var attempt = 0; attempt < _probeFrameAttempts; attempt++) {
+    final stopwatch = Stopwatch()..start();
+    for (var attempt = 0;
+        attempt < _probeFrameAttempts &&
+            stopwatch.elapsedMilliseconds < _probeTimeoutMs;
+        attempt++) {
       if (_isDisposed || (token != null && token != _sessionToken)) {
         return null;
       }

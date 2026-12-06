@@ -109,6 +109,8 @@ class AirGestureService {
   bool get isRunning => _usesDesktopBackend
       ? (_windowsBackend?.isRunning ?? false)
       : _isRunning;
+  String? get lastDesktopError => _windowsBackend?.lastError;
+  String? get activeDesktopCameraInfo => _windowsBackend?.activeCameraInfo;
   bool get _usesDesktopBackend => Platform.isWindows || Platform.isLinux;
 
   Future<bool> isSupported() async {

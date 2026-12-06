@@ -63,7 +63,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final AirGestureService _airGestureService = AirGestureService();
   StreamSubscription<AirGestureFrame>? _airFrameSub;
   bool _isHandDetected = false;
+  HandPosture _lastAirPosture = HandPosture.none;
   bool _isAirTrackingStarting = false;
+  String? _desktopAirError;
   bool _isExternalBgAirGrabRunning = false;
   bool _airCameraDenied = false;
   DateTime? _airRetryNotBefore;
@@ -232,8 +234,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     final devProv = Provider.of<DeviceProvider>(context, listen: false);
     devProv.onAppLifecycleChanged(state);
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
+    final isDesktop = Platform.isWindows || Platform.isLinux;
+    final shouldPause = isDesktop
+        ? (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden)
+        : (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.inactive);
+    if (shouldPause) {
       _appResumed = false;
       unawaited(_stopBackgroundAirTracking());
     } else if (state == AppLifecycleState.resumed) {
@@ -448,6 +455,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onDragDone: (detail) {
                 setState(() {
                   _isDesktopDragging = false;
+                  _appResumed = true;
                   _selectedFiles =
                       detail.files.map((x) => File(x.path)).toList();
                 });
@@ -562,7 +570,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
 
                   // Ambient Air Hand-Tracking Screen Glow
-                  _buildAirAuraOverlay(devProv),
+                  _buildAirAuraOverlay(devProv, transProv),
 
                   // Desktop Drag & Drop Visual Overlay
                   if (_isDesktopDragging)
@@ -3034,6 +3042,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _startBackgroundAirTracking() async {
     if (_isAirTrackingStarting || _airGestureService.isRunning) return;
     _isAirTrackingStarting = true;
+    _desktopAirError = null;
+    if (mounted && (Platform.isWindows || Platform.isLinux)) {
+      setState(() {});
+    }
     try {
       if (Platform.isAndroid) {
         final supported = await _airGestureService.isSupported();
@@ -3057,9 +3069,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _onBackgroundAirFrame,
         onError: (Object error) {
           debugPrint('[HomeScreen] Air gesture stream error: $error');
-          if (mounted && _isHandDetected) {
+          if (mounted) {
             setState(() {
               _isHandDetected = false;
+              _lastAirPosture = HandPosture.none;
+              if (Platform.isWindows || Platform.isLinux) {
+                _desktopAirError =
+                    _airGestureService.lastDesktopError ?? error.toString();
+              }
             });
           }
           if (mounted && (Platform.isWindows || Platform.isLinux)) {
@@ -3084,14 +3101,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (Platform.isAndroid) {
           _airCameraDenied = true;
         } else {
+          _desktopAirError = _airGestureService.lastDesktopError ??
+              'Webcam could not be started.';
           _scheduleDesktopAirRetry();
         }
       } else if (started) {
+        _desktopAirError = null;
         _airRetryNotBefore = null;
         _airRetryTimer?.cancel();
       }
     } finally {
       _isAirTrackingStarting = false;
+      if (mounted && (Platform.isWindows || Platform.isLinux)) {
+        setState(() {});
+      }
     }
   }
 
@@ -3111,18 +3134,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_airGestureService.isRunning || _isAirTrackingStarting) {
       await _airGestureService.stop();
     }
-    if (mounted && _isHandDetected) {
+    if (mounted &&
+        (_isHandDetected ||
+            _lastAirPosture != HandPosture.none ||
+            _desktopAirError != null)) {
       setState(() {
         _isHandDetected = false;
+        _lastAirPosture = HandPosture.none;
+        _desktopAirError = null;
       });
     }
   }
 
   void _onBackgroundAirFrame(AirGestureFrame frame) {
     if (!mounted) return;
-    if (frame.detected != _isHandDetected) {
+    final nextPosture = frame.detected ? frame.posture : HandPosture.none;
+    if (frame.detected != _isHandDetected || nextPosture != _lastAirPosture) {
       setState(() {
         _isHandDetected = frame.detected;
+        _lastAirPosture = nextPosture;
       });
     }
 
@@ -3224,10 +3254,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Widget _buildAirAuraOverlay(DeviceProvider devProv) {
+  Widget _buildAirAuraOverlay(
+    DeviceProvider devProv,
+    TransferProvider transProv,
+  ) {
     final bool isAirActive = devProv.isHoldingAirSession ||
         (devProv.isAdvertising && devProv.activeIncomingAirSession != null);
     final bool isAirLit = _isHandDetected || isAirActive;
+    final bool showDesktopStatus =
+        (Platform.isWindows || Platform.isLinux) &&
+        !devProv.isHoldingAirSession &&
+        _shouldRunBackgroundAirTracking(devProv, transProv);
     final String? heldName = _stagedAirFiles.isNotEmpty
         ? p.basename(_stagedAirFiles.first.path)
         : (_selectedFiles.isNotEmpty
@@ -3333,8 +3370,119 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-            ),
+            )
+          else if (showDesktopStatus)
+            _buildDesktopAirStatusBanner(devProv, transProv),
         ],
+      ),
+    );
+  }
+
+  Widget _buildDesktopAirStatusBanner(
+    DeviceProvider devProv,
+    TransferProvider transProv,
+  ) {
+    final isSender = devProv.isDiscovering && _selectedFiles.isNotEmpty;
+    final hasError = _desktopAirError != null && !_airGestureService.isRunning;
+
+    final String text;
+    final Color bgColor;
+    final IconData icon;
+
+    if (_isAirTrackingStarting) {
+      text = 'Air Camera starting...';
+      bgColor = const Color(0xFF1F2636);
+      icon = Icons.videocam_rounded;
+    } else if (hasError) {
+      text = _desktopAirError!;
+      bgColor = AppColors.error.withValues(alpha: 0.92);
+      icon = Icons.videocam_off_rounded;
+    } else if (_airGestureService.isRunning) {
+      if (_isHandDetected) {
+        if (isSender) {
+          text = _lastAirPosture == HandPosture.open
+              ? 'Open palm detected • Close fist to grab'
+              : (_lastAirPosture == HandPosture.fist
+                  ? 'Closed fist detected'
+                  : 'Hand detected • Hold open palm, then close fist');
+        } else {
+          text = 'Hand detected • Open palm to catch';
+        }
+        bgColor = AppColors.secondary.withValues(alpha: 0.92);
+        icon = Icons.pan_tool_rounded;
+      } else {
+        text = isSender
+            ? 'Air Camera on • Show open palm, then close fist'
+            : 'Air Camera on • Open palm to catch';
+        bgColor = const Color(0xFF1A2233).withValues(alpha: 0.90);
+        icon = Icons.videocam_rounded;
+      }
+    } else {
+      text = 'Air Camera standby...';
+      bgColor = const Color(0xFF1F2636);
+      icon = Icons.videocam_rounded;
+    }
+
+    return SafeArea(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 10, left: 16, right: 16),
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: bgColor,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.16),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.2),
+                    blurRadius: 10,
+                    offset: const Offset(0, 3),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, color: Colors.white, size: 15),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (hasError) ...[
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      onTap: () {
+                        _airRetryNotBefore = null;
+                        _airRetryTimer?.cancel();
+                        _syncBackgroundAirTracking(devProv, transProv);
+                      },
+                      child: const Icon(
+                        Icons.refresh_rounded,
+                        color: Colors.white,
+                        size: 16,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
