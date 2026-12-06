@@ -368,12 +368,14 @@ class WindowsAirGestureBackend {
 
           if (probe.channels >= 3 && uniformFallback == null) {
             uniformFallback = cap;
-            continue;
+            // Avoid probing another backend on the same physical device while
+            // holding this capture handle open.
+            break;
           }
 
           if (probe.channels == 1 && monoFallback == null) {
             monoFallback = cap;
-            continue;
+            break;
           }
 
           _disposeCapture(cap);
@@ -397,6 +399,7 @@ class WindowsAirGestureBackend {
     cv.VideoCapture cap, {
     int? token,
   }) async {
+    ({int channels, bool hasVariance})? lastValid;
     for (var attempt = 0; attempt < _probeFrameAttempts; attempt++) {
       if (_isDisposed || (token != null && token != _sessionToken)) {
         return null;
@@ -406,19 +409,23 @@ class WindowsAirGestureBackend {
         final (ok, readMat) = await cap.readAsync();
         mat = readMat;
         if (ok && !readMat.isEmpty && readMat.cols > 0 && readMat.rows > 0) {
-          return (
+          final result = (
             channels: readMat.channels,
             hasVariance: _hasFrameVariance(readMat),
           );
+          if (result.hasVariance) {
+            return result;
+          }
+          lastValid ??= result;
         }
       } catch (_) {
-        return null;
+        return lastValid;
       } finally {
         mat?.dispose();
       }
       await Future<void>.delayed(const Duration(milliseconds: 45));
     }
-    return null;
+    return lastValid;
   }
 
   bool _hasFrameVariance(cv.Mat mat) {
