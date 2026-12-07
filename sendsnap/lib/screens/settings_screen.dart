@@ -584,7 +584,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           const SizedBox(height: 28),
                           Center(
                             child: Text(
-                              'SendSnap v2.2.16',
+                              'SendSnap v2.2.17',
                               style: TextStyle(
                                 color: AppColors.textSecondaryOf(context),
                                 fontSize: 13,

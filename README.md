@@ -6,7 +6,7 @@
   <p><strong>Lightning-Fast, Offline Peer-to-Peer File Sharing for Android, Windows &amp; Linux</strong></p>
 
   <p>
-    <a href="https://github.com/Youssef0356/SendSnap/releases/tag/v2.2.10"><img src="https://img.shields.io/badge/Version-2.2.10-2B50EC?style=flat-square" alt="Version 2.2.10" /></a>
+    <a href="https://github.com/Youssef0356/SendSnap/releases/tag/v2.2.17"><img src="https://img.shields.io/badge/Version-2.2.17-2B50EC?style=flat-square" alt="Version 2.2.17" /></a>
     <img src="https://img.shields.io/badge/Status-Active%20Development-E68A00?style=flat-square" alt="Status: Active Development" />
     <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.x-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter" /></a>
     <a href="https://dart.dev"><img src="https://img.shields.io/badge/Dart-3.11%2B-0175C2?style=flat-square&logo=dart&logoColor=white" alt="Dart 3.11+" /></a>
@@ -96,9 +96,9 @@
 | **Windows (64-bit)** | Installer (`.exe`) | [Download `SendSnap-Setup-x64.exe`](https://sendsnap.the356company.com/downloads/SendSnap-Setup-x64.exe) |
 | **Windows (64-bit)** | Portable `.zip` Archive | [Download `sendsnap-windows-x64.zip`](https://sendsnap.the356company.com/downloads/sendsnap-windows-x64.zip) |
 | **Linux (64-bit)** | Standalone `AppImage` | [Download `SendSnap-x86_64.AppImage`](https://sendsnap.the356company.com/downloads/SendSnap-x86_64.AppImage) |
-| **Linux (64-bit)** | Debian / Ubuntu `.deb` | [Download `sendsnap_2.2.16_amd64.deb`](https://sendsnap.the356company.com/downloads/sendsnap_2.2.16_amd64.deb) |
+| **Linux (64-bit)** | Debian / Ubuntu `.deb` | [Download `sendsnap_2.2.17_amd64.deb`](https://sendsnap.the356company.com/downloads/sendsnap_2.2.17_amd64.deb) |
 | **Linux (64-bit)** | Portable `.tar.gz` Archive | [Download `sendsnap-linux-x64.tar.gz`](https://sendsnap.the356company.com/downloads/sendsnap-linux-x64.tar.gz) |
-| **All Releases** | Source & Tags (`v2.2.16`) | [GitHub Releases](https://github.com/Youssef0356/SendSnap/releases/tag/v2.2.16) |
+| **All Releases** | Source & Tags (`v2.2.17`) | [GitHub Releases](https://github.com/Youssef0356/SendSnap/releases/tag/v2.2.17) |
 | **Release Portal** | Official Website | [sendsnap.the356company.com](https://sendsnap.the356company.com/) |
 
 ---

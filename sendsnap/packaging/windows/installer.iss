@@ -2,7 +2,7 @@
 ; Produces a modern, professional setup wizard with automated firewall rule registration
 
 #define MyAppName "SendSnap"
-#define MyAppVersion "2.2.16"
+#define MyAppVersion "2.2.17"
 #define MyAppPublisher "The 356 Company"
 #define MyAppURL "https://sendsnap.the356company.com"
 #define MyAppExeName "sendsnap.exe"
@@ -71,3 +71,16 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 [UninstallRun]
 ; Remove Windows Defender Firewall rule cleanly on uninstall
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""SendSnap Local Share"""; Flags: runhidden
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  // SendSnap minimizes to the system tray on WM_CLOSE, which blocks Inno Setup's
+  // built-in Restart Manager close check. Terminate any running instance before
+  // file replacement begins.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#MyAppExeName} /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(300);
+end;

@@ -1,7 +1,7 @@
 name: sendsnap
 description: "SendSnap - Fast Nearby File Share"
 publish_to: 'none'
-version: 2.2.16+22
+version: 2.2.17+23
 
 environment:
   sdk: ^3.11.1
