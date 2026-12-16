@@ -578,10 +578,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       },
                     ),
 
-                  // Incoming Portal Ghost Card for Receiver Mode
+                  // Incoming Portal Ghost Card for Receiver Mode or PC Main-Menu Air Drop
                   PortalGhostCard(
-                    isVisible:
-                        devProv.isAdvertising && ghostFileName.isNotEmpty,
+                    isVisible: (devProv.isAdvertising ||
+                            _isMainMenuAirCatchReady(devProv)) &&
+                        ghostFileName.isNotEmpty,
                     fileName: ghostFileName,
                     penetration: ghostPenetration,
                     normalizedY: _incomingGhostY,
@@ -2762,14 +2763,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (filesToSend.isEmpty) return;
 
     final isDirectWifi = target.isWifiDirect && !target.hasLanIp;
+    final needsWifiTurnOn =
+        Platform.isAndroid && isDirectWifi && !devProv.isWifiEnabled;
     _showConnectingSheet(
       context,
       target.endpointName,
       isDirectWifi: isDirectWifi,
+      needsWifiTurnOn: needsWifiTurnOn,
     );
     final scaffoldMessenger = ScaffoldMessenger.of(context);
     final nav = Navigator.of(context);
-    final connected = await devProv.requestConnectionAndWait(target.endpointId);
+
+    bool wifiReady = true;
+    if (needsWifiTurnOn) {
+      wifiReady = await devProv.ensureWifiEnabledForDirectConnect();
+    }
+
+    final connected = wifiReady
+        ? await devProv.requestConnectionAndWait(target.endpointId)
+        : false;
     if (nav.canPop()) {
       nav.pop();
     }
@@ -2819,6 +2831,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     BuildContext context,
     String deviceName, {
     bool isDirectWifi = false,
+    bool needsWifiTurnOn = false,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     showModalBottomSheet(
@@ -2855,7 +2868,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (isDirectWifi) ...[
                 const SizedBox(height: AppSpacing.s),
                 Text(
-                  'Setting up direct Wi-Fi link… Tap "Connect" if Android asks.',
+                  needsWifiTurnOn
+                      ? 'Turn on Wi-Fi in the popup to connect directly to $deviceName…'
+                      : 'Setting up direct Wi-Fi link… Tap "Connect" if Android asks.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 13,
@@ -3012,6 +3027,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// True on desktop when sitting on the idle main menu and an incoming Air Grab
+  /// arrives from a nearby device — triggers on-demand webcam hand-drop catching.
+  bool _isMainMenuAirCatchReady(DeviceProvider devProv) {
+    return (Platform.isWindows || Platform.isLinux) &&
+        !devProv.isAdvertising &&
+        !devProv.isDiscovering &&
+        !devProv.isHoldingAirSession &&
+        devProv.activeIncomingAirSession != null;
+  }
+
   bool _shouldRunBackgroundAirTracking(
     DeviceProvider devProv,
     TransferProvider transProv,
@@ -3020,7 +3045,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return _appResumed &&
         !transProv.isTransferRouteOpen &&
         ((devProv.isDiscovering && _selectedFiles.isNotEmpty) ||
-            devProv.isAdvertising);
+            devProv.isAdvertising ||
+            _isMainMenuAirCatchReady(devProv));
   }
 
   void _syncBackgroundAirTracking(
@@ -3031,7 +3057,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
-    if (devProv.isAdvertising &&
+    final canCatchAir =
+        devProv.isAdvertising || _isMainMenuAirCatchReady(devProv);
+    if (canCatchAir &&
         devProv.activeIncomingAirSession != null &&
         _lastReceiverReleaseAt != null &&
         DateTime.now().difference(_lastReceiverReleaseAt!).inMilliseconds <=
@@ -3256,13 +3284,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
 
-    // Receiver mode: open hand drops / receives the incoming grabbed file
-    if (devProv.isAdvertising) {
+    // Receiver mode (or Windows main-menu on-demand Air Drop): open hand drops / receives the incoming grabbed file
+    if (devProv.isAdvertising || _isMainMenuAirCatchReady(devProv)) {
       final incoming = devProv.activeIncomingAirSession;
       final isOpenRelease = action == AirGestureAction.release ||
           (incoming != null &&
               frame.posture == HandPosture.open &&
-              frame.openness >= 0.68);
+              frame.openness >= 0.65);
       if (isOpenRelease) {
         if (incoming != null) {
           HapticFeedback.heavyImpact();
@@ -3289,12 +3317,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     DeviceProvider devProv,
     TransferProvider transProv,
   ) {
+    final incomingAir = devProv.activeIncomingAirSession;
+    final canCatchOnMainMenu = _isMainMenuAirCatchReady(devProv);
     final bool isAirActive = devProv.isHoldingAirSession ||
-        (devProv.isAdvertising && devProv.activeIncomingAirSession != null);
+        ((devProv.isAdvertising || canCatchOnMainMenu) && incomingAir != null);
     final bool isAirLit = _isHandDetected || isAirActive;
     final bool showDesktopStatus =
         (Platform.isWindows || Platform.isLinux) &&
         !devProv.isHoldingAirSession &&
+        !canCatchOnMainMenu &&
         (_isExternalBgAirGrabRunning ||
             _shouldRunBackgroundAirTracking(devProv, transProv));
     final String? heldName = _stagedAirFiles.isNotEmpty
@@ -3394,6 +3425,84 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               Icons.close_rounded,
                               color: Colors.white,
                               size: 18,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            )
+          else if (canCatchOnMainMenu && incomingAir != null)
+            SafeArea(
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 10, left: 16, right: 16),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.secondary.withValues(alpha: 0.94),
+                        borderRadius: BorderRadius.circular(24),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.28),
+                            blurRadius: 14,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.pan_tool_rounded,
+                            color: Colors.white,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              'Air Drop from ${incomingAir.sender.name} (${incomingAir.previewName}) • Open hand to receive',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          InkWell(
+                            onTap: () {
+                              HapticFeedback.heavyImpact();
+                              unawaited(devProv.claimIncomingAirSession());
+                            },
+                            borderRadius: BorderRadius.circular(14),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.22),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: const Text(
+                                'Accept',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             ),
                           ),
                         ],

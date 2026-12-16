@@ -41,6 +41,8 @@ class NearbyService {
   Function(String token, NearbyDevice claimer)? onAirClaimReceived;
   Function(NearbyDevice sender, String airToken)? onAirWifiDirectSenderFound;
   AirGrabSession? Function()? onAirActiveRequested;
+  bool Function(NearbyDevice sender)? canAcceptIncomingTransfer;
+  bool Function(String deviceId)? shouldReplyToDiscoverWhenStandby;
 
   // Callbacks for TransferProvider
   Function(NearbyDevice sender, FileTransfer transfer)? onIncomingTransfer;
@@ -119,6 +121,10 @@ class NearbyService {
       if (claimer.id == _deviceId) return;
       _mergeDiscoveredDevice(claimer);
       onAirClaimReceived?.call(token, claimer);
+    };
+
+    _discoveryService.shouldReplyToDiscoverWhenStandby = (deviceId) {
+      return shouldReplyToDiscoverWhenStandby?.call(deviceId) ?? false;
     };
   }
 
@@ -298,6 +304,15 @@ class NearbyService {
       required NearbyDevice sender,
       required List<FileTransfer> files,
     }) async {
+      final allowed =
+          _isAdvertising || (canAcceptIncomingTransfer?.call(sender) ?? false);
+      if (!allowed) {
+        debugPrint(
+          '[NearbyService] Rejected incoming transfer from unpaired ${sender.name} while idle',
+        );
+        return false;
+      }
+
       debugPrint(
         '[NearbyService] Incoming transfer request from ${sender.name} (${files.length} files)',
       );
@@ -395,7 +410,7 @@ class NearbyService {
       final entries = _knownDevices.entries.toList();
       for (final entry in entries) {
         if (!entry.value.isWifiDirect) continue;
-        if (now.difference(entry.value.lastSeen).inSeconds <= 35) continue;
+        if (now.difference(entry.value.lastSeen).inSeconds <= 45) continue;
 
         if (entry.value.hasLanIp) {
           final alive = await _httpClient.ping(
@@ -421,9 +436,19 @@ class NearbyService {
     if (_isAdvertising || _isActiveDiscovering) return true;
     try {
       await _directP2p.ensureLanWifiRouting(enable: true);
-      final local = await _ensureLocalDevice(deviceName);
+      var local = await _ensureLocalDevice(deviceName);
       if (_isAdvertising || _isActiveDiscovering) return true;
       _isWarmDiscovering = true;
+
+      // On Windows, keep a lightweight standby HTTP server ready on the main menu
+      // so incoming Air Grab pushes and paired-device sends work without entering Receive mode.
+      if (Platform.isWindows && !_httpServer.isRunning) {
+        final boundPort = await _httpServer.startServer(localDevice: local);
+        if (boundPort != null) {
+          local = local.copyWith(port: boundPort);
+          _localDevice = local;
+        }
+      }
 
       await _discoveryService.startDiscovery(
         localDevice: local,
@@ -670,9 +695,18 @@ class NearbyService {
       onConnectionInitiated?.call(resolvedId, target.name);
       await _directP2p.ensureLanWifiRouting(enable: true);
 
-      // 1. Try direct LAN ping first when a LAN IP is known
+      // 1. Try direct LAN ping first when a LAN IP is known (with 1 fast retry after resetting sockets)
       if (target.hasLanIp && !target.isWifiDirect) {
-        final pingDevice = await _httpClient.ping(target.ip, target.port);
+        var pingDevice = await _httpClient.ping(target.ip, target.port);
+        if (pingDevice == null) {
+          await _directP2p.ensureLanWifiRouting(enable: true);
+          _httpClient.resetConnections();
+          pingDevice = await _httpClient.ping(
+            target.ip,
+            target.port,
+            timeout: const Duration(milliseconds: 1500),
+          );
+        }
         if (pingDevice != null) {
           final updated = pingDevice.copyWith(
             connectionType: 'lan',
@@ -701,6 +735,7 @@ class NearbyService {
         );
         if (connectRes.success && connectRes.goIp != null) {
           NetworkInfoService.invalidateCache();
+          _httpClient.resetConnections();
           final pingDevice =
               await _httpClient.pingWithRetry(connectRes.goIp!, target.port);
           if (pingDevice != null) {
@@ -720,6 +755,7 @@ class NearbyService {
             return true;
           }
           await _directP2p.disconnectDirect();
+          _httpClient.resetConnections();
         }
       }
 
@@ -779,6 +815,7 @@ class NearbyService {
       if (res.success) {
         final targetIp = res.goIp ?? parsed.p2pIp ?? '192.168.49.1';
         NetworkInfoService.invalidateCache();
+        _httpClient.resetConnections();
         final directDev =
             await _httpClient.pingWithRetry(targetIp, parsed.port);
         if (directDev != null) {
@@ -1149,7 +1186,7 @@ class NearbyService {
   }
 
   Future<bool> startAirHotspot(AirGrabSession session) async {
-    if (!Platform.isAndroid) return false;
+    if (!Platform.isAndroid && !Platform.isWindows) return false;
     return await _directP2p.startWifiDirectAdvertising(
       id: session.sender.id,
       name: session.sender.name,
@@ -1159,7 +1196,7 @@ class NearbyService {
   }
 
   Future<void> stopAirHotspot({bool resumeDiscovery = false}) async {
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid && !Platform.isWindows) return;
     await _directP2p.stopWifiDirectAdvertising();
     if (resumeDiscovery) {
       await _directP2p.startWifiDirectDiscovery(isPassive: false);
@@ -1167,19 +1204,24 @@ class NearbyService {
   }
 
   Future<bool> startAirDirectDiscovery() async {
-    if (!Platform.isAndroid) return false;
-    await _directP2p.stopWifiDirectAdvertising();
+    if (!Platform.isAndroid && !Platform.isWindows) return false;
+    if (_isAdvertising) {
+      await _directP2p.stopWifiDirectAdvertising();
+    }
     return await _directP2p.startWifiDirectDiscovery(isPassive: false);
   }
 
   Future<AirGrabSession?> connectToAirSenderHotspot(NearbyDevice sender) async {
-    if (!Platform.isAndroid) return null;
-    await _directP2p.stopWifiDirectAdvertising();
+    if (!Platform.isAndroid && !Platform.isWindows) return null;
+    if (_isAdvertising) {
+      await _directP2p.stopWifiDirectAdvertising();
+    }
     final res = await _directP2p.connectToPeer(
       ssid: sender.p2pSsid,
       passphrase: sender.p2pPassphrase,
       deviceAddress: sender.p2pDeviceAddress,
       goIp: sender.p2pGoIp,
+      port: sender.port,
     );
     if (!res.success) return null;
 
@@ -1187,14 +1229,15 @@ class NearbyService {
         ? res.goIp!
         : (sender.p2pGoIp ?? '192.168.49.1');
     NetworkInfoService.invalidateCache();
+    _httpClient.resetConnections();
 
-    for (int attempt = 0; attempt < 5; attempt++) {
+    for (int attempt = 0; attempt < 6; attempt++) {
       final session = await _httpClient.fetchActiveAirGrab(targetIp, sender.port);
       if (session != null) {
         _knownDevices[sender.id] = session.sender;
         return session;
       }
-      if (attempt < 4) {
+      if (attempt < 5) {
         await Future.delayed(const Duration(milliseconds: 400));
       }
     }

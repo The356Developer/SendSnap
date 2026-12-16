@@ -48,6 +48,9 @@ class DeviceProvider with ChangeNotifier {
   bool _isAirDirectConnecting = false;
   String? _airDirectStatusMessage;
   String? _lastAutoConnectAirToken;
+  bool _hasActiveAirHotspot = false;
+  final Map<String, DateTime> _claimedAirSenders = {};
+  Completer<bool>? _wifiEnableCompleter;
   (NearbyDevice sender, String token, DateTime seenAt)? _pendingAirDirectSender;
 
   String get displayName => _displayName;
@@ -95,8 +98,48 @@ class DeviceProvider with ChangeNotifier {
       (Platform.isAndroid || Platform.isWindows) &&
       _directStatus.supported &&
       _directStatus.wifiEnabled;
-  bool get hasAnyNetworkReady => hasLanIp || hasDirectWifiReady;
+  bool get hasBleReady =>
+      (Platform.isAndroid || Platform.isWindows) &&
+      _directStatus.canDiscoverViaBle;
+  bool get hasAnyNetworkReady => isNetworkReadyForDiscovery(
+        hasLanIp: hasLanIp,
+        isAndroidOrWindows: Platform.isAndroid || Platform.isWindows,
+        directStatus: _directStatus,
+      );
   int get warmDiscoveredCount => _foundDevices.length;
+
+  /// Pure helper for discovery readiness (LAN, Direct Wi-Fi, or BLE while on mobile data).
+  static bool isNetworkReadyForDiscovery({
+    required bool hasLanIp,
+    required bool isAndroidOrWindows,
+    required DirectP2pStatus directStatus,
+  }) {
+    if (hasLanIp) return true;
+    if (!isAndroidOrWindows) return false;
+    final directReady = directStatus.supported && directStatus.wifiEnabled;
+    return directReady || directStatus.canDiscoverViaBle;
+  }
+
+  /// Pure helper deciding whether an incoming transfer request should be auto-accepted
+  /// (active Receive mode, paired device on standby, or recently claimed Air Drop sender).
+  static bool isStandbyTransferAllowed({
+    required bool isAdvertising,
+    required bool isPaired,
+    required bool isRecentlyClaimedAir,
+  }) {
+    return isAdvertising || isPaired || isRecentlyClaimedAir;
+  }
+
+  bool _isRecentlyClaimedAirSender(String senderId) {
+    if (senderId.isEmpty) return false;
+    final claimedAt = _claimedAirSenders[senderId];
+    if (claimedAt == null) return false;
+    if (DateTime.now().difference(claimedAt).inSeconds <= 35) {
+      return true;
+    }
+    _claimedAirSenders.remove(senderId);
+    return false;
+  }
 
   Function(Map<String, dynamic> event)? onPortalEvent;
   Function(NearbyDevice claimer, String token)? onAirSessionClaimed;
@@ -139,6 +182,11 @@ class DeviceProvider with ChangeNotifier {
     _localIps = ips;
     _localIp = ips.isNotEmpty ? ips.first : null;
     _directStatus = await _nearbyService.directP2p.getDirectStatus();
+    if (_directStatus.wifiEnabled &&
+        _wifiEnableCompleter != null &&
+        !_wifiEnableCompleter!.isCompleted) {
+      _wifiEnableCompleter!.complete(true);
+    }
     if (hasAnyNetworkReady && _lastError != null) {
       _lastError = null;
       _lastErrorIsWifiOff = false;
@@ -234,9 +282,26 @@ class DeviceProvider with ChangeNotifier {
       return null;
     };
 
+    _nearbyService.canAcceptIncomingTransfer = (sender) {
+      return isStandbyTransferAllowed(
+        isAdvertising: _isAdvertising,
+        isPaired: isDevicePaired(sender.id),
+        isRecentlyClaimedAir: _isRecentlyClaimedAirSender(sender.id),
+      );
+    };
+
+    _nearbyService.shouldReplyToDiscoverWhenStandby = (deviceId) {
+      if (!Platform.isWindows) return false;
+      return isDevicePaired(deviceId);
+    };
+
     _nearbyService.onAirWifiDirectSenderFound = (sender, airToken) {
       _pendingAirDirectSender = (sender, airToken, DateTime.now());
-      if ((_isAdvertising || _isAirCatchOverlayActive) &&
+      final isWindowsIdleMainMenu =
+          Platform.isWindows && !_isDiscovering && !isHoldingAirSession;
+      if ((_isAdvertising ||
+              _isAirCatchOverlayActive ||
+              isWindowsIdleMainMenu) &&
           !_isAirDirectConnecting &&
           _activeIncomingAirSession?.token != airToken &&
           _lastAutoConnectAirToken != airToken) {
@@ -247,6 +312,9 @@ class DeviceProvider with ChangeNotifier {
     _nearbyService.onWifiStateChanged = (enabled) async {
       await refreshNetworkStatus(forceRefresh: true);
       if (enabled) {
+        if (_wifiEnableCompleter != null && !_wifiEnableCompleter!.isCompleted) {
+          _wifiEnableCompleter!.complete(true);
+        }
         _lastError = null;
         _lastErrorIsWifiOff = false;
         notifyListeners();
@@ -255,6 +323,8 @@ class DeviceProvider with ChangeNotifier {
         } else if (_pendingActiveDiscoveryAfterWifi) {
           _pendingActiveDiscoveryAfterWifi = false;
           await startActiveDiscovery();
+        } else if (_isDiscovering) {
+          await _nearbyService.boostWarmDiscovery();
         } else if (!_isAdvertising && !_isDiscovering) {
           await initWarmDiscovery();
         }
@@ -370,6 +440,54 @@ class DeviceProvider with ChangeNotifier {
 
   Future<bool> openWifiSettings() async {
     return await _nearbyService.directP2p.openWifiPanel();
+  }
+
+  /// Opens the Android Wi-Fi quick-panel when Wi-Fi is OFF (e.g., user discovered a peer
+  /// via BLE while on mobile data and tapped to send), waiting for Wi-Fi to turn ON.
+  Future<bool> ensureWifiEnabledForDirectConnect({
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
+    if (!Platform.isAndroid) return true;
+    await refreshNetworkStatus(forceRefresh: true);
+    if (isWifiEnabled) return true;
+
+    _wifiEnableCompleter?.complete(false);
+    final completer = Completer<bool>();
+    _wifiEnableCompleter = completer;
+
+    await openWifiSettings();
+
+    // Poll briefly as backup in case broadcast is delayed after panel dismissal
+    final pollTimer = Timer.periodic(const Duration(milliseconds: 800), (t) async {
+      if (completer.isCompleted) {
+        t.cancel();
+        return;
+      }
+      final st = await _nearbyService.directP2p.getDirectStatus();
+      if (st.wifiEnabled && !completer.isCompleted) {
+        _directStatus = st;
+        notifyListeners();
+        completer.complete(true);
+        t.cancel();
+      }
+    });
+
+    try {
+      final enabled = await completer.future.timeout(
+        timeout,
+        onTimeout: () => false,
+      );
+      if (enabled) {
+        await Future.delayed(const Duration(milliseconds: 450));
+        await refreshNetworkStatus(forceRefresh: true);
+      }
+      return enabled;
+    } finally {
+      pollTimer.cancel();
+      if (identical(_wifiEnableCompleter, completer)) {
+        _wifiEnableCompleter = null;
+      }
+    }
   }
 
   Future<bool> openHotspotSettings() async {
@@ -621,6 +739,11 @@ class DeviceProvider with ChangeNotifier {
       final directPeer = pairedDirectPeer ?? directPeers.firstOrNull;
       if (directPeer != null) {
         unawaited(_connectAndPushAirGrabToDirectPeer(session, directPeer));
+      } else if (Platform.isAndroid || Platform.isWindows) {
+        // No LAN or advertising direct receiver found (e.g., mobile data -> idle PC main menu):
+        // start an Air Hotspot + BLE Air beacon so nearby receivers auto-detect and connect!
+        _hasActiveAirHotspot = true;
+        unawaited(_nearbyService.startAirHotspot(session));
       }
     }
 
@@ -685,12 +808,17 @@ class DeviceProvider with ChangeNotifier {
 
   Future<void> cancelAirGrab() async {
     final token = _stagedOutgoingAirToken;
+    final hadHotspot = _hasActiveAirHotspot;
     _clearOutgoingAirTimers();
     _stagedOutgoingAirToken = null;
     _stagedOutgoingAirSession = null;
     _isConnectingDirectForAir = false;
+    _hasActiveAirHotspot = false;
     if (token != null) {
       await _nearbyService.broadcastAirCancel(token);
+    }
+    if (hadHotspot) {
+      await _nearbyService.stopAirHotspot(resumeDiscovery: _isDiscovering);
     }
     notifyListeners();
   }
@@ -791,6 +919,9 @@ class DeviceProvider with ChangeNotifier {
     final session = activeIncomingAirSession;
     if (session == null) return false;
 
+    // Whitelist sender for 35s so incoming transfer is auto-accepted even on idle PC main menu
+    _claimedAirSenders[session.sender.id] = DateTime.now();
+
     NetworkInfoService.invalidateCache();
     await _loadDisplayNameFuture;
     await _nearbyService.ensureAirDeviceReady(
@@ -800,6 +931,9 @@ class DeviceProvider with ChangeNotifier {
 
     await _nearbyService.sendAirClaim(session);
     Future.delayed(const Duration(milliseconds: 180), () {
+      unawaited(_nearbyService.sendAirClaim(session));
+    });
+    Future.delayed(const Duration(milliseconds: 500), () {
       unawaited(_nearbyService.sendAirClaim(session));
     });
 
@@ -823,6 +957,7 @@ class DeviceProvider with ChangeNotifier {
     _stagedOutgoingAirToken = null;
     _stagedOutgoingAirSession = null;
     _isConnectingDirectForAir = false;
+    _hasActiveAirHotspot = false;
     _isAirCatchOverlayActive = false;
     _isAirDirectConnecting = false;
     _airDirectStatusMessage = null;

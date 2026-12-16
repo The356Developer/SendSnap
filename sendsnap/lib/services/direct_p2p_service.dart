@@ -34,6 +34,8 @@ class DirectP2pStatus {
   final bool wifiEnabled;
   final bool hasPermission;
   final bool locationEnabled;
+  final bool bluetoothEnabled;
+  final bool hasBlePermission;
   final bool isGroupActive;
   final String ssid;
   final String passphrase;
@@ -44,13 +46,18 @@ class DirectP2pStatus {
     this.wifiEnabled = false,
     this.hasPermission = false,
     this.locationEnabled = true,
+    this.bluetoothEnabled = false,
+    this.hasBlePermission = false,
     this.isGroupActive = false,
     this.ssid = '',
     this.passphrase = '',
     this.goIp = '',
   });
 
-  bool get canUseDirectWifi => supported && wifiEnabled && hasPermission && locationEnabled;
+  bool get canUseDirectWifi =>
+      supported && wifiEnabled && hasPermission && locationEnabled;
+  bool get canDiscoverViaBle => bluetoothEnabled && hasBlePermission;
+  bool get hasAnyDirectDiscovery => canUseDirectWifi || canDiscoverViaBle;
 
   factory DirectP2pStatus.fromMap(Map<dynamic, dynamic> map) {
     return DirectP2pStatus(
@@ -58,6 +65,8 @@ class DirectP2pStatus {
       wifiEnabled: (map['wifiEnabled'] as bool?) ?? false,
       hasPermission: (map['hasPermission'] as bool?) ?? false,
       locationEnabled: (map['locationEnabled'] as bool?) ?? true,
+      bluetoothEnabled: (map['bluetoothEnabled'] as bool?) ?? false,
+      hasBlePermission: (map['hasBlePermission'] as bool?) ?? false,
       isGroupActive: (map['isGroupActive'] as bool?) ?? false,
       ssid: (map['ssid'] as String?) ?? '',
       passphrase: (map['passphrase'] as String?) ?? '',

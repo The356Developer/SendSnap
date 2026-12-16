@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sendsnap/models/device.dart';
+import 'package:sendsnap/providers/device_provider.dart';
 import 'package:sendsnap/services/direct_p2p_service.dart';
 import 'package:sendsnap/services/discovery_service.dart';
 import 'package:sendsnap/services/http_transfer_client.dart';
@@ -291,6 +292,108 @@ void main() {
         expect(res.success, isFalse);
         expect(res.error, isNotNull);
       }
+    });
+  });
+
+  group('Mobile-data BLE discovery & standby PC main-menu rules', () {
+    test('DirectP2pStatus parses bluetoothEnabled/hasBlePermission and allows BLE discovery when Wi-Fi is OFF', () {
+      final bleOnly = DirectP2pStatus.fromMap({
+        'supported': true,
+        'wifiEnabled': false,
+        'hasPermission': true,
+        'locationEnabled': true,
+        'bluetoothEnabled': true,
+        'hasBlePermission': true,
+      });
+
+      expect(bleOnly.canUseDirectWifi, isFalse);
+      expect(bleOnly.canDiscoverViaBle, isTrue);
+      expect(bleOnly.hasAnyDirectDiscovery, isTrue);
+
+      expect(
+        DeviceProvider.isNetworkReadyForDiscovery(
+          hasLanIp: false,
+          isAndroidOrWindows: true,
+          directStatus: bleOnly,
+        ),
+        isTrue,
+      );
+
+      final noRadios = DirectP2pStatus.fromMap({
+        'supported': true,
+        'wifiEnabled': false,
+        'bluetoothEnabled': false,
+        'hasBlePermission': false,
+      });
+      expect(
+        DeviceProvider.isNetworkReadyForDiscovery(
+          hasLanIp: false,
+          isAndroidOrWindows: true,
+          directStatus: noRadios,
+        ),
+        isFalse,
+      );
+    });
+
+    test('DiscoveryService standby reply responds only to paired devices when idle', () {
+      expect(
+        DiscoveryService.shouldReplyToDiscover(
+          localIsReceiver: true,
+          remoteDeviceId: 'unpaired-1',
+        ),
+        isTrue,
+      );
+      expect(
+        DiscoveryService.shouldReplyToDiscover(
+          localIsReceiver: false,
+          remoteDeviceId: 'paired-phone',
+          standbyReplyCheck: (id) => id == 'paired-phone',
+        ),
+        isTrue,
+      );
+      expect(
+        DiscoveryService.shouldReplyToDiscover(
+          localIsReceiver: false,
+          remoteDeviceId: 'random-phone',
+          standbyReplyCheck: (id) => id == 'paired-phone',
+        ),
+        isFalse,
+      );
+    });
+
+    test('DeviceProvider standby transfer gate accepts Receive mode, paired devices, and claimed Air Drops', () {
+      expect(
+        DeviceProvider.isStandbyTransferAllowed(
+          isAdvertising: false,
+          isPaired: false,
+          isRecentlyClaimedAir: false,
+        ),
+        isFalse,
+      );
+      expect(
+        DeviceProvider.isStandbyTransferAllowed(
+          isAdvertising: false,
+          isPaired: true,
+          isRecentlyClaimedAir: false,
+        ),
+        isTrue,
+      );
+      expect(
+        DeviceProvider.isStandbyTransferAllowed(
+          isAdvertising: false,
+          isPaired: false,
+          isRecentlyClaimedAir: true,
+        ),
+        isTrue,
+      );
+      expect(
+        DeviceProvider.isStandbyTransferAllowed(
+          isAdvertising: true,
+          isPaired: false,
+          isRecentlyClaimedAir: false,
+        ),
+        isTrue,
+      );
     });
   });
 }

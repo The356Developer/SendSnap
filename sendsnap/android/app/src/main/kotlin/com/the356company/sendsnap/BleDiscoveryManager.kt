@@ -39,9 +39,13 @@ class BleDiscoveryManager(private val context: Context) {
         private const val DEFAULT_GO_IP = "192.168.49.1"
         private const val FORMAT_COMPACT_DIRECT: Byte = 0x01
         private const val FORMAT_GENERIC_HOTSPOT: Byte = 0x02
+        private const val FORMAT_COMPACT_DIRECT_AIR: Byte = 0x11
+        private const val FORMAT_GENERIC_HOTSPOT_AIR: Byte = 0x12
         private const val FORMAT_COMPACT_V3_ANDROID: Byte = 0x31
         private const val FORMAT_COMPACT_V3_WINDOWS: Byte = 0x32
+        private const val FORMAT_COMPACT_V3_WINDOWS_AIR: Byte = 0x33
         private const val FORMAT_GENERIC_V3_WINDOWS: Byte = 0x34
+        private const val FORMAT_GENERIC_V3_WINDOWS_AIR: Byte = 0x35
         private const val EMIT_THROTTLE_MS = 2500L
         private val HEX_CHARS = "0123456789abcdef".toCharArray()
     }
@@ -64,6 +68,7 @@ class BleDiscoveryManager(private val context: Context) {
     private var advSsid: String = ""
     private var advPassphrase: String = ""
     private var advGoIp: String = DEFAULT_GO_IP
+    private var advAirToken: String = ""
 
     private val lastEmittedAt = ConcurrentHashMap<String, Long>()
 
@@ -148,6 +153,8 @@ class BleDiscoveryManager(private val context: Context) {
         }
     }
 
+    fun isScanningActive(): Boolean = isScanning
+
     fun hasAdvertisePermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             ContextCompat.checkSelfPermission(
@@ -191,7 +198,8 @@ class BleDiscoveryManager(private val context: Context) {
         port: Int,
         ssid: String,
         passphrase: String,
-        goIp: String
+        goIp: String,
+        airToken: String? = null
     ) {
         advDeviceId = deviceId
         advDeviceName = deviceName.ifBlank { "SendSnap Device" }
@@ -199,6 +207,7 @@ class BleDiscoveryManager(private val context: Context) {
         advSsid = ssid
         advPassphrase = passphrase
         advGoIp = goIp.ifBlank { DEFAULT_GO_IP }
+        advAirToken = airToken?.trim() ?: ""
         wantsAdvertise = ssid.isNotEmpty() && passphrase.isNotEmpty()
 
         stopAdvertiseInternal()
@@ -212,6 +221,8 @@ class BleDiscoveryManager(private val context: Context) {
         if (!isBluetoothEnabled() || !hasAdvertisePermission()) return
         val advertiser = bluetoothAdapter?.bluetoothLeAdvertiser ?: return
 
+        val isAir = advAirToken.isNotEmpty()
+        val compactTag = if (isAir) FORMAT_COMPACT_DIRECT_AIR else FORMAT_COMPACT_DIRECT
         val isCompactDirect = advSsid.startsWith(DIRECT_PREFIX) &&
             advSsid.length == DIRECT_PREFIX.length + 4 &&
             advPassphrase.length == 8 &&
@@ -225,25 +236,34 @@ class BleDiscoveryManager(private val context: Context) {
             val suffixBytes = advSsid.substring(DIRECT_PREFIX.length).toByteArray(Charsets.US_ASCII)
             val passBytes = advPassphrase.toByteArray(Charsets.US_ASCII)
             if (suffixBytes.size != 4 || passBytes.size != 8) {
-                val (genericAdv, genericResp) = buildFormat02Payloads(idBytes) ?: return
+                val (genericAdv, genericResp) = buildFormat02Payloads(idBytes, isAir) ?: return
                 advPayload = genericAdv
                 scanRespPayload = genericResp
             } else {
                 advPayload = ByteArray(21)
-                advPayload[0] = FORMAT_COMPACT_DIRECT
+                advPayload[0] = compactTag
                 System.arraycopy(suffixBytes, 0, advPayload, 1, 4)
                 System.arraycopy(passBytes, 0, advPayload, 5, 8)
                 advPayload[13] = ((advPort ushr 8) and 0xFF).toByte()
                 advPayload[14] = (advPort and 0xFF).toByte()
                 System.arraycopy(idBytes, 0, advPayload, 15, 6)
 
-                val nameBytes = truncateUtf8(advDeviceName, 20)
-                scanRespPayload = ByteArray(1 + nameBytes.size)
-                scanRespPayload[0] = FORMAT_COMPACT_DIRECT
-                System.arraycopy(nameBytes, 0, scanRespPayload, 1, nameBytes.size)
+                if (isAir) {
+                    val tokenBytes = advAirToken.take(6).padEnd(6, '0').toByteArray(Charsets.US_ASCII)
+                    val nameBytes = truncateUtf8(advDeviceName, 14)
+                    scanRespPayload = ByteArray(1 + 6 + nameBytes.size)
+                    scanRespPayload[0] = FORMAT_COMPACT_DIRECT_AIR
+                    System.arraycopy(tokenBytes, 0, scanRespPayload, 1, 6)
+                    System.arraycopy(nameBytes, 0, scanRespPayload, 7, nameBytes.size)
+                } else {
+                    val nameBytes = truncateUtf8(advDeviceName, 20)
+                    scanRespPayload = ByteArray(1 + nameBytes.size)
+                    scanRespPayload[0] = FORMAT_COMPACT_DIRECT
+                    System.arraycopy(nameBytes, 0, scanRespPayload, 1, nameBytes.size)
+                }
             }
         } else {
-            val (genericAdv, genericResp) = buildFormat02Payloads(idBytes) ?: return
+            val (genericAdv, genericResp) = buildFormat02Payloads(idBytes, isAir) ?: return
             advPayload = genericAdv
             scanRespPayload = genericResp
         }
@@ -275,7 +295,7 @@ class BleDiscoveryManager(private val context: Context) {
         }
     }
 
-    private fun buildFormat02Payloads(idBytes: ByteArray): Pair<ByteArray, ByteArray>? {
+    private fun buildFormat02Payloads(idBytes: ByteArray, isAir: Boolean): Pair<ByteArray, ByteArray>? {
         val ssidBytes = advSsid.toByteArray(Charsets.UTF_8)
         val passBytes = advPassphrase.toByteArray(Charsets.UTF_8)
         if (ssidBytes.size > 18 || passBytes.size > 19) {
@@ -286,10 +306,11 @@ class BleDiscoveryManager(private val context: Context) {
             return null
         }
 
+        val tag = if (isAir) FORMAT_GENERIC_HOTSPOT_AIR else FORMAT_GENERIC_HOTSPOT
         val (o3, o4) = parseIpLastTwoOctets(advGoIp)
 
         val advPayload = ByteArray(6 + ssidBytes.size)
-        advPayload[0] = FORMAT_GENERIC_HOTSPOT
+        advPayload[0] = tag
         advPayload[1] = ((advPort ushr 8) and 0xFF).toByte()
         advPayload[2] = (advPort and 0xFF).toByte()
         advPayload[3] = (o3 and 0xFF).toByte()
@@ -298,7 +319,7 @@ class BleDiscoveryManager(private val context: Context) {
         System.arraycopy(ssidBytes, 0, advPayload, 6, ssidBytes.size)
 
         val scanRespPayload = ByteArray(8 + passBytes.size)
-        scanRespPayload[0] = FORMAT_GENERIC_HOTSPOT
+        scanRespPayload[0] = tag
         System.arraycopy(idBytes, 0, scanRespPayload, 1, 6)
         scanRespPayload[7] = (passBytes.size and 0xFF).toByte()
         System.arraycopy(passBytes, 0, scanRespPayload, 8, passBytes.size)
@@ -310,6 +331,7 @@ class BleDiscoveryManager(private val context: Context) {
         wantsAdvertise = false
         advSsid = ""
         advPassphrase = ""
+        advAirToken = ""
         stopAdvertiseInternal()
     }
 
@@ -426,8 +448,8 @@ class BleDiscoveryManager(private val context: Context) {
         val resp = record.getServiceData(SCAN_RESP_UUID)
 
         val peerMap = when (adv[0]) {
-            FORMAT_COMPACT_DIRECT -> decodeFormat01(adv, resp)
-            FORMAT_GENERIC_HOTSPOT -> decodeFormat02(adv, resp)
+            FORMAT_COMPACT_DIRECT, FORMAT_COMPACT_DIRECT_AIR -> decodeFormat01(adv, resp)
+            FORMAT_GENERIC_HOTSPOT, FORMAT_GENERIC_HOTSPOT_AIR -> decodeFormat02(adv, resp)
             else -> null
         } ?: return
 
@@ -448,7 +470,9 @@ class BleDiscoveryManager(private val context: Context) {
     private fun decodeMfgPayload(mfg: ByteArray, scanDeviceName: String?): Map<String, Any>? {
         if (mfg.isEmpty()) return null
         val tag = mfg[0]
-        if ((tag == FORMAT_COMPACT_V3_ANDROID || tag == FORMAT_COMPACT_V3_WINDOWS) && mfg.size >= 23) {
+        if ((tag == FORMAT_COMPACT_V3_ANDROID ||
+                tag == FORMAT_COMPACT_V3_WINDOWS ||
+                tag == FORMAT_COMPACT_V3_WINDOWS_AIR) && mfg.size >= 23) {
             val suffix = String(mfg, 1, 4, Charsets.US_ASCII)
             val pass = String(mfg, 5, 8, Charsets.US_ASCII)
             if (!suffix.all { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' }) return null
@@ -458,7 +482,8 @@ class BleDiscoveryManager(private val context: Context) {
             val o3 = mfg[15].toInt() and 0xFF
             val o4 = mfg[16].toInt() and 0xFF
             val hex12 = bytesToHex(mfg, 17, 6)
-            val isWindows = tag == FORMAT_COMPACT_V3_WINDOWS
+            val isWindows = tag == FORMAT_COMPACT_V3_WINDOWS || tag == FORMAT_COMPACT_V3_WINDOWS_AIR
+            val isAir = tag == FORMAT_COMPACT_V3_WINDOWS_AIR
             val cleanScanName = scanDeviceName?.trim()?.takeIf { it.isNotEmpty() }
             val name = cleanScanName ?: if (isWindows) "Windows PC" else "SendSnap Device"
 
@@ -471,11 +496,11 @@ class BleDiscoveryManager(private val context: Context) {
                 "p2pSsid" to "$DIRECT_PREFIX$suffix",
                 "p2pPassphrase" to pass,
                 "p2pGoIp" to "192.168.$o3.$o4",
-                "airToken" to ""
+                "airToken" to if (isAir) "air-$hex12" else ""
             )
         }
 
-        if (tag == FORMAT_GENERIC_V3_WINDOWS && mfg.size >= 14) {
+        if ((tag == FORMAT_GENERIC_V3_WINDOWS || tag == FORMAT_GENERIC_V3_WINDOWS_AIR) && mfg.size >= 14) {
             val ssidLen = mfg[1].toInt() and 0xFF
             if (ssidLen <= 0 || ssidLen > 16 || mfg.size < 2 + ssidLen + 12) return null
             val ssid = String(mfg, 2, ssidLen, Charsets.UTF_8)
@@ -485,6 +510,7 @@ class BleDiscoveryManager(private val context: Context) {
             if (port <= 0) return null
             val o3 = mfg[off + 10].toInt() and 0xFF
             val o4 = mfg[off + 11].toInt() and 0xFF
+            val isAir = tag == FORMAT_GENERIC_V3_WINDOWS_AIR
             val cleanScanName = scanDeviceName?.trim()?.takeIf { it.isNotEmpty() }
 
             return mapOf(
@@ -496,7 +522,7 @@ class BleDiscoveryManager(private val context: Context) {
                 "p2pSsid" to ssid,
                 "p2pPassphrase" to pass,
                 "p2pGoIp" to "192.168.$o3.$o4",
-                "airToken" to ""
+                "airToken" to if (isAir) "air-$ssid" else ""
             )
         }
 
@@ -505,6 +531,7 @@ class BleDiscoveryManager(private val context: Context) {
 
     private fun decodeFormat01(adv: ByteArray, resp: ByteArray?): Map<String, Any>? {
         if (adv.size < 21) return null
+        val isAir = adv[0] == FORMAT_COMPACT_DIRECT_AIR
         val suffix = String(adv, 1, 4, Charsets.US_ASCII)
         val pass = String(adv, 5, 8, Charsets.US_ASCII)
         if (!suffix.all { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' }) return null
@@ -515,10 +542,24 @@ class BleDiscoveryManager(private val context: Context) {
         val ssid = "$DIRECT_PREFIX$suffix"
 
         var name = "SendSnap Device"
-        if (resp != null && resp.size > 1 && resp[0] == FORMAT_COMPACT_DIRECT) {
-            val decoded = String(resp, 1, resp.size - 1, Charsets.UTF_8).trim()
-            if (decoded.isNotEmpty()) {
-                name = decoded
+        var airToken = if (isAir) "air-$hex12" else ""
+        if (resp != null && resp.size > 1) {
+            if (isAir && resp[0] == FORMAT_COMPACT_DIRECT_AIR && resp.size >= 7) {
+                val decodedToken = String(resp, 1, 6, Charsets.US_ASCII).trim()
+                if (decodedToken.isNotEmpty()) {
+                    airToken = decodedToken
+                }
+                if (resp.size > 7) {
+                    val decodedName = String(resp, 7, resp.size - 7, Charsets.UTF_8).trim()
+                    if (decodedName.isNotEmpty()) {
+                        name = decodedName
+                    }
+                }
+            } else if (resp[0] == FORMAT_COMPACT_DIRECT) {
+                val decoded = String(resp, 1, resp.size - 1, Charsets.UTF_8).trim()
+                if (decoded.isNotEmpty()) {
+                    name = decoded
+                }
             }
         }
 
@@ -531,13 +572,15 @@ class BleDiscoveryManager(private val context: Context) {
             "p2pSsid" to ssid,
             "p2pPassphrase" to pass,
             "p2pGoIp" to DEFAULT_GO_IP,
-            "airToken" to ""
+            "airToken" to airToken
         )
     }
 
     private fun decodeFormat02(adv: ByteArray, resp: ByteArray?): Map<String, Any>? {
         if (adv.size < 6) return null
-        if (resp == null || resp.size < 8 || resp[0] != FORMAT_GENERIC_HOTSPOT) return null
+        val isAir = adv[0] == FORMAT_GENERIC_HOTSPOT_AIR
+        val expectedTag = if (isAir) FORMAT_GENERIC_HOTSPOT_AIR else FORMAT_GENERIC_HOTSPOT
+        if (resp == null || resp.size < 8 || resp[0] != expectedTag) return null
 
         val port = ((adv[1].toInt() and 0xFF) shl 8) or (adv[2].toInt() and 0xFF)
         if (port <= 0) return null
@@ -563,7 +606,7 @@ class BleDiscoveryManager(private val context: Context) {
             "p2pSsid" to ssid,
             "p2pPassphrase" to pass,
             "p2pGoIp" to "192.168.$o3.$o4",
-            "airToken" to ""
+            "airToken" to if (isAir) "air-$hex12" else ""
         )
     }
 

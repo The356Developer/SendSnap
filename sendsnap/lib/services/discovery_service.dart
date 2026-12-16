@@ -42,6 +42,7 @@ class DiscoveryService {
   Function(AirGrabSession)? onAirGrabReceived;
   Function(String token)? onAirCancelReceived;
   Function(String token, NearbyDevice claimer)? onAirClaimReceived;
+  bool Function(String deviceId)? shouldReplyToDiscoverWhenStandby;
 
   List<NearbyDevice> get devices => _discoveredDevices.values.toList();
   bool get isRunning => _running && _socket != null;
@@ -57,6 +58,18 @@ class DiscoveryService {
       return remoteRole == null || remoteRole == 'receiver';
     }
     return true;
+  }
+
+  /// Determines whether this node should reply with a unicast ANNOUNCE to an
+  /// incoming DISCOVER packet (either actively receiving, or in standby for a paired peer).
+  static bool shouldReplyToDiscover({
+    required bool localIsReceiver,
+    required String remoteDeviceId,
+    bool Function(String deviceId)? standbyReplyCheck,
+  }) {
+    if (localIsReceiver) return true;
+    if (remoteDeviceId.isEmpty || standbyReplyCheck == null) return false;
+    return standbyReplyCheck(remoteDeviceId);
   }
 
   Future<bool> startDiscovery({
@@ -434,15 +447,41 @@ class DiscoveryService {
         return;
       }
 
-      // Receiver always replies immediately with double unicast ANNOUNCE when pinged with DISCOVER
-      if (type == 'DISCOVER' && _isReceiver && _myDevice != null) {
-        _sendDirect(datagram.address, discoveryPort, 'ANNOUNCE');
+      // Receiver (or Windows standby for paired peers) replies immediately with double unicast ANNOUNCE
+      if (type == 'DISCOVER' &&
+          _myDevice != null &&
+          shouldReplyToDiscover(
+            localIsReceiver: _isReceiver,
+            remoteDeviceId: device.id,
+            standbyReplyCheck: shouldReplyToDiscoverWhenStandby,
+          )) {
+        _sendDirect(
+          datagram.address,
+          discoveryPort,
+          'ANNOUNCE',
+          roleOverride: 'receiver',
+        );
         if (datagram.port != discoveryPort) {
-          _sendDirect(datagram.address, datagram.port, 'ANNOUNCE');
+          _sendDirect(
+            datagram.address,
+            datagram.port,
+            'ANNOUNCE',
+            roleOverride: 'receiver',
+          );
         }
         Timer(const Duration(milliseconds: 80), () {
-          if (_running && _isReceiver) {
-            _sendDirect(datagram.address, discoveryPort, 'ANNOUNCE');
+          if (_running &&
+              shouldReplyToDiscover(
+                localIsReceiver: _isReceiver,
+                remoteDeviceId: device.id,
+                standbyReplyCheck: shouldReplyToDiscoverWhenStandby,
+              )) {
+            _sendDirect(
+              datagram.address,
+              discoveryPort,
+              'ANNOUNCE',
+              roleOverride: 'receiver',
+            );
           }
         });
       }
@@ -577,13 +616,14 @@ class DiscoveryService {
     int port,
     String type, {
     Map<String, dynamic>? extra,
+    String? roleOverride,
   }) {
     if (_socket == null || _myDevice == null) return;
     try {
       final payload = <String, dynamic>{
         'protocol': protocolTag,
         'type': type,
-        'role': _isReceiver ? 'receiver' : 'sender',
+        'role': roleOverride ?? (_isReceiver ? 'receiver' : 'sender'),
         'device': _myDevice!.toJson(),
         ...?extra,
       };
@@ -731,7 +771,7 @@ class DiscoveryService {
           }
         }
 
-        if (!stillAlive && ageSeconds > 15) {
+        if (!stillAlive && ageSeconds > 20) {
           _discoveredDevices.remove(entry.key);
           onDeviceLost?.call(entry.key);
         }

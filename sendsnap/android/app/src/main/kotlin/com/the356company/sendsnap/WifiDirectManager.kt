@@ -616,7 +616,7 @@ class WifiDirectManager(private val context: Context) {
         mainHandler.post {
             onHotspotReady?.invoke(hotspotMap)
         }
-        bleDiscovery.startAdvertising(deviceId, deviceName, port, ssid, pass, goIp)
+        bleDiscovery.startAdvertising(deviceId, deviceName, port, ssid, pass, goIp, activeAirToken)
 
         // Register compact DNS-SD TXT service so nearby senders discover SSID/pass automatically
         val txtRecord = mutableMapOf(
@@ -739,7 +739,8 @@ class WifiDirectManager(private val context: Context) {
                             port,
                             ssid,
                             pass,
-                            goIp
+                            goIp,
+                            activeAirToken
                         )
                         onResult(true, null)
                     }, 300L)
@@ -828,12 +829,13 @@ class WifiDirectManager(private val context: Context) {
         if (connectedSsid != null) return true
 
         bleDiscovery.startScanning(isPassive)
+        val bleActive = bleDiscovery.isScanningActive()
 
         if (!isWifiEnabled() || !hasP2pPermission() || !isLocationReady()) {
-            return false
+            return bleActive
         }
-        val manager = p2pManager ?: return false
-        val channel = p2pChannel ?: return false
+        val manager = p2pManager ?: return bleActive
+        val channel = p2pChannel ?: return bleActive
 
         if (isDiscovering) {
             setDiscoveryPace(isPassive)
@@ -1087,6 +1089,8 @@ class WifiDirectManager(private val context: Context) {
                 goIp ?: DEFAULT_GO_IP
             ) { ok, resolvedIp ->
                 if (ok && !resolvedIp.isNullOrEmpty()) {
+                    // Ensure mobile data doesn't hijack sockets bound for the P2P subnet
+                    ensureLanWifiRouting(true)
                     verifyTcpReachable(
                         resolvedIp,
                         port,
@@ -1180,7 +1184,7 @@ class WifiDirectManager(private val context: Context) {
             .enablePersistentMode(false)
             .build()
 
-        mainHandler.postDelayed(timeoutRunnable, 6_000L)
+        mainHandler.postDelayed(timeoutRunnable, 4_500L)
         manager.connect(channel, config, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
                 Log.d(TAG, "P2P config connect initiated for $ssid")

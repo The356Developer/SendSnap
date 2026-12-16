@@ -313,4 +313,68 @@ void main() {
       } catch (_) {}
     }
   });
+
+  test('prepareTransfer respects 403 rejection without retrying and resetConnections recovers cleanly', () async {
+    final server = HttpTransferServer();
+    final client = HttpTransferClient();
+
+    final localDevice = NearbyDevice(
+      id: 'rx-reject-1',
+      name: 'Idle PC',
+      ip: '127.0.0.1',
+      port: 0,
+      deviceType: 'windows',
+    );
+
+    final boundPort = await server.startServer(localDevice: localDevice, port: 0);
+    expect(boundPort, isNotNull);
+    final receiverDevice = localDevice.copyWith(port: boundPort!);
+
+    int prepareCalls = 0;
+    server.onRequestReceived = ({required sessionId, required sender, required files}) async {
+      prepareCalls++;
+      return false; // Simulate idle PC rejecting unpaired non-Air transfer
+    };
+
+    try {
+      final senderDevice = NearbyDevice(
+        id: 'tx-unpaired-1',
+        name: 'Unpaired Phone',
+        ip: '127.0.0.1',
+        port: 53319,
+      );
+      final file = FileTransfer(
+        id: 'rej-1',
+        fileName: 'secret.txt',
+        fileSize: 12,
+      );
+
+      final accepted = await client.prepareTransfer(
+        target: receiverDevice,
+        sender: senderDevice,
+        sessionId: 'sess-rej-1',
+        files: [file],
+      );
+      expect(accepted, isFalse);
+      // 403 Forbidden must not be retried
+      expect(prepareCalls, 1);
+
+      // After resetting pooled sockets, switching server to accept succeeds immediately
+      client.resetConnections();
+      server.onRequestReceived = ({required sessionId, required sender, required files}) async {
+        prepareCalls++;
+        return true;
+      };
+      final acceptedAfterReset = await client.prepareTransfer(
+        target: receiverDevice,
+        sender: senderDevice,
+        sessionId: 'sess-acc-1',
+        files: [file],
+      );
+      expect(acceptedAfterReset, isTrue);
+      expect(prepareCalls, 2);
+    } finally {
+      await server.stopServer();
+    }
+  });
 }

@@ -7,17 +7,33 @@ import '../models/device.dart';
 import '../models/transfer.dart';
 
 class HttpTransferClient {
-  final Dio _dio = Dio(BaseOptions(
-    connectTimeout: const Duration(seconds: 10),
-    receiveTimeout: const Duration(minutes: 60), // Allow long transfers
-    sendTimeout: const Duration(minutes: 60),
-  ));
+  Dio _dio = _createTransferDio();
+  Dio _pingDio = _createPingDio();
 
-  final Dio _pingDio = Dio(BaseOptions(
-    connectTimeout: const Duration(milliseconds: 1200),
-    receiveTimeout: const Duration(milliseconds: 1200),
-    sendTimeout: const Duration(milliseconds: 1200),
-  ));
+  static Dio _createTransferDio() => Dio(BaseOptions(
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(minutes: 60), // Allow long transfers
+        sendTimeout: const Duration(minutes: 60),
+      ));
+
+  static Dio _createPingDio() => Dio(BaseOptions(
+        connectTimeout: const Duration(milliseconds: 1200),
+        receiveTimeout: const Duration(milliseconds: 1200),
+        sendTimeout: const Duration(milliseconds: 1200),
+      ));
+
+  /// Flushes pooled HTTP sockets after a network route switch (LAN <-> Direct Wi-Fi / Hotspot)
+  /// so subsequent requests never hang on dead keep-alive connections.
+  void resetConnections() {
+    try {
+      _dio.close(force: true);
+    } catch (_) {}
+    try {
+      _pingDio.close(force: true);
+    } catch (_) {}
+    _dio = _createTransferDio();
+    _pingDio = _createPingDio();
+  }
 
   /// Fast raw TCP reachability probe before doing HTTP `/api/v1/info`.
   /// Fails within [connectTimeout] (~350ms) when a port is closed or unreachable.
@@ -87,39 +103,59 @@ class HttpTransferClient {
     return null;
   }
 
-  /// Initiates a transfer session with the target device.
+  /// Initiates a transfer session with the target device, retrying transient socket/ARP drops.
   Future<bool> prepareTransfer({
     required NearbyDevice target,
     required NearbyDevice sender,
     required String sessionId,
     required List<FileTransfer> files,
+    int maxAttempts = 3,
   }) async {
-    try {
-      final payload = {
-        'sessionId': sessionId,
-        'sender': sender.toJson(),
-        'files': files.map((f) => {
-          'id': f.id,
-          'name': f.fileName,
-          'size': f.fileSize,
-        }).toList(),
-      };
+    final payload = {
+      'sessionId': sessionId,
+      'sender': sender.toJson(),
+      'files': files
+          .map((f) => {
+                'id': f.id,
+                'name': f.fileName,
+                'size': f.fileSize,
+              })
+          .toList(),
+    };
 
-      final response = await _dio.post(
-        'http://${target.ip}:${target.port}/api/v1/prepare',
-        data: payload,
-        options: Options(contentType: Headers.jsonContentType),
-      );
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        final response = await _dio.post(
+          'http://${target.ip}:${target.port}/api/v1/prepare',
+          data: payload,
+          options: Options(
+            contentType: Headers.jsonContentType,
+            receiveTimeout: const Duration(seconds: 8),
+            sendTimeout: const Duration(seconds: 8),
+            validateStatus: (code) => code != null && code < 500,
+          ),
+        );
 
-      if (response.statusCode == 200) {
-        final data = response.data as Map<String, dynamic>?;
-        return data?['status'] == 'accepted';
+        if (response.statusCode == 200) {
+          final data = response.data as Map<String, dynamic>?;
+          return data?['status'] == 'accepted';
+        }
+        // Explicit 4xx rejection (e.g. 403 Forbidden on idle PC main menu) — do not retry
+        if (response.statusCode != null &&
+            response.statusCode! >= 400 &&
+            response.statusCode! < 500) {
+          return false;
+        }
+      } catch (e) {
+        debugPrint(
+          '[HttpClient] prepareTransfer attempt ${attempt + 1}/$maxAttempts error: $e',
+        );
       }
-      return false;
-    } catch (e) {
-      debugPrint('[HttpClient] prepareTransfer error: $e');
-      return false;
+      if (attempt < maxAttempts - 1) {
+        await Future.delayed(Duration(milliseconds: 350 * (attempt + 1)));
+      }
     }
+    return false;
   }
 
   Stream<List<int>> _pausableFileStream(
@@ -144,6 +180,7 @@ class HttpTransferClient {
   }
 
   /// Streams a file to the target device with real-time speed and progress monitoring.
+  /// Automatically retries transient connection drops (up to [maxRetries]) when not cancelled.
   Future<bool> uploadFile({
     required NearbyDevice target,
     required String sessionId,
@@ -154,53 +191,90 @@ class HttpTransferClient {
     bool Function()? isPaused,
     Future<void> Function()? waitWhilePaused,
     bool Function()? isCancelled,
+    int maxRetries = 2,
   }) async {
     final fileLength = await file.length();
-    final stopwatch = Stopwatch()..start();
-    DateTime lastUpdate = DateTime.now();
 
-    try {
-      final response = await _dio.post(
-        'http://${target.ip}:${target.port}/api/v1/upload',
-        queryParameters: {
-          'sessionId': sessionId,
-          'fileId': fileTransfer.id,
-        },
-        data: _pausableFileStream(
-          file,
-          isPaused: isPaused,
-          waitWhilePaused: waitWhilePaused,
-          isCancelled: isCancelled,
-        ),
-        options: Options(
-          headers: {
-            HttpHeaders.contentLengthHeader: fileLength,
-            'X-File-Name': Uri.encodeComponent(fileTransfer.fileName),
-          },
-        ),
-        cancelToken: cancelToken,
-        onSendProgress: (sent, total) {
-          final now = DateTime.now();
-          if (now.difference(lastUpdate).inMilliseconds >= 100 || sent == total) {
-            lastUpdate = now;
-            final paused = isPaused?.call() ?? false;
-            final elapsedSeconds = stopwatch.elapsedMilliseconds / 1000.0;
-            final speed = paused
-                ? 0.0
-                : (elapsedSeconds > 0 ? (sent / elapsedSeconds) : 0.0);
-            onProgress(sent, fileLength, speed);
-          }
-        },
-      );
-
-      return response.statusCode == 200;
-    } catch (e) {
-      if (e is DioException && e.type == DioExceptionType.cancel) {
+    for (int attempt = 0; attempt <= maxRetries; attempt++) {
+      if ((isCancelled?.call() ?? false) || (cancelToken?.isCancelled ?? false)) {
         return false;
       }
-      debugPrint('[HttpClient] uploadFile error for ${fileTransfer.fileName}: $e');
-      return false;
+
+      final stopwatch = Stopwatch()..start();
+      DateTime lastUpdate = DateTime.now();
+
+      try {
+        final response = await _dio.post(
+          'http://${target.ip}:${target.port}/api/v1/upload',
+          queryParameters: {
+            'sessionId': sessionId,
+            'fileId': fileTransfer.id,
+          },
+          data: _pausableFileStream(
+            file,
+            isPaused: isPaused,
+            waitWhilePaused: waitWhilePaused,
+            isCancelled: isCancelled,
+          ),
+          options: Options(
+            headers: {
+              HttpHeaders.contentLengthHeader: fileLength,
+              'X-File-Name': Uri.encodeComponent(fileTransfer.fileName),
+            },
+          ),
+          cancelToken: cancelToken,
+          onSendProgress: (sent, total) {
+            final now = DateTime.now();
+            if (now.difference(lastUpdate).inMilliseconds >= 100 ||
+                sent == total) {
+              lastUpdate = now;
+              final paused = isPaused?.call() ?? false;
+              final elapsedSeconds = stopwatch.elapsedMilliseconds / 1000.0;
+              final speed = paused
+                  ? 0.0
+                  : (elapsedSeconds > 0 ? (sent / elapsedSeconds) : 0.0);
+              onProgress(sent, fileLength, speed);
+            }
+          },
+        );
+
+        if (response.statusCode == 200) {
+          return true;
+        }
+        // Non-transient 4xx error (e.g. 404 session gone) — stop retrying
+        if (response.statusCode != null &&
+            response.statusCode! >= 400 &&
+            response.statusCode! < 500) {
+          return false;
+        }
+      } catch (e) {
+        if (e is DioException && e.type == DioExceptionType.cancel) {
+          return false;
+        }
+        if ((isCancelled?.call() ?? false) ||
+            (cancelToken?.isCancelled ?? false)) {
+          return false;
+        }
+        debugPrint(
+          '[HttpClient] uploadFile attempt ${attempt + 1}/${maxRetries + 1} error for ${fileTransfer.fileName}: $e',
+        );
+      }
+
+      if (attempt < maxRetries) {
+        await Future.delayed(Duration(milliseconds: 500 * (attempt + 1)));
+        final alive = await ping(
+          target.ip,
+          target.port,
+          timeout: const Duration(milliseconds: 1500),
+        );
+        if (alive == null) {
+          // Give the link one more brief moment before retrying
+          await Future.delayed(const Duration(milliseconds: 600));
+        }
+      }
     }
+
+    return false;
   }
 
   /// Cancels an active session or specific file on the target device.

@@ -54,9 +54,13 @@ using winrt::Windows::Storage::Streams::DataWriter;
 constexpr uint16_t kSendSnapCompanyId = 0x3560;
 constexpr uint8_t kFormatCompactV3Android = 0x31;
 constexpr uint8_t kFormatCompactV3Windows = 0x32;
+constexpr uint8_t kFormatCompactV3WindowsAir = 0x33;
 constexpr uint8_t kFormatGenericV3Windows = 0x34;
+constexpr uint8_t kFormatGenericV3WindowsAir = 0x35;
 constexpr uint8_t kFormatLegacyCompact01 = 0x01;
 constexpr uint8_t kFormatLegacyGeneric02 = 0x02;
+constexpr uint8_t kFormatLegacyCompactAir11 = 0x11;
+constexpr uint8_t kFormatLegacyGenericAir12 = 0x12;
 constexpr const char* kDirectPrefix = "DIRECT-S5-Snap";
 constexpr const char* kDefaultWinGoIp = "192.168.137.1";
 constexpr const char* kAlphanum =
@@ -315,7 +319,8 @@ void StartBleBeaconLocked(CoreState& state,
                           int port,
                           const std::string& ssid,
                           const std::string& pass,
-                          const std::string& go_ip) {
+                          const std::string& go_ip,
+                          bool is_air = false) {
   try {
     if (state.ble_publisher != nullptr) {
       try {
@@ -335,10 +340,10 @@ void StartBleBeaconLocked(CoreState& state,
     if (ssid.rfind(kDirectPrefix, 0) == 0 && ssid.size() == prefix_len + 4 &&
         pass.size() == 8) {
       // 23-byte single-frame ManufacturerData (CompanyId 0x3560):
-      // [0]=0x32 (v3 Windows), [1..4]=suffix, [5..12]=pass, [13..14]=port,
-      // [15..16]=o3,o4, [17..22]=id6
+      // [0]=0x32 (v3 Windows) or 0x33 (v3 Windows Air), [1..4]=suffix, [5..12]=pass,
+      // [13..14]=port, [15..16]=o3,o4, [17..22]=id6
       payload.resize(23);
-      payload[0] = kFormatCompactV3Windows;
+      payload[0] = is_air ? kFormatCompactV3WindowsAir : kFormatCompactV3Windows;
       std::memcpy(&payload[1], ssid.data() + prefix_len, 4);
       std::memcpy(&payload[5], pass.data(), 8);
       payload[13] = static_cast<uint8_t>((port >> 8) & 0xFF);
@@ -349,7 +354,7 @@ void StartBleBeaconLocked(CoreState& state,
     } else if (ssid.size() <= 11 && pass.size() == 8) {
       // Compact generic fallback if driver modified SSID prefix (max 24 bytes)
       payload.resize(13 + ssid.size());
-      payload[0] = kFormatGenericV3Windows;
+      payload[0] = is_air ? kFormatGenericV3WindowsAir : kFormatGenericV3Windows;
       payload[1] = static_cast<uint8_t>(ssid.size());
       std::memcpy(&payload[2], ssid.data(), ssid.size());
       size_t off = 2 + ssid.size();
@@ -455,7 +460,8 @@ bool DecodeMfgPayload(const std::vector<uint8_t>& data,
   if (data.empty()) return false;
   const uint8_t tag = data[0];
 
-  if ((tag == kFormatCompactV3Android || tag == kFormatCompactV3Windows) &&
+  if ((tag == kFormatCompactV3Android || tag == kFormatCompactV3Windows ||
+       tag == kFormatCompactV3WindowsAir) &&
       data.size() >= 23) {
     std::string suffix(reinterpret_cast<const char*>(&data[1]), 4);
     std::string pass(reinterpret_cast<const char*>(&data[5]), 8);
@@ -469,12 +475,13 @@ bool DecodeMfgPayload(const std::vector<uint8_t>& data,
     std::string ssid = std::string(kDirectPrefix) + suffix;
     std::string go_ip =
         "192.168." + std::to_string(o3) + "." + std::to_string(o4);
-    const char* dev_type =
-        (tag == kFormatCompactV3Windows) ? "windows" : "android";
+    const bool is_windows =
+        (tag == kFormatCompactV3Windows || tag == kFormatCompactV3WindowsAir);
+    const bool is_air = (tag == kFormatCompactV3WindowsAir);
+    const char* dev_type = is_windows ? "windows" : "android";
     std::string name = !fallback_name.empty()
                            ? fallback_name
-                           : (tag == kFormatCompactV3Windows ? "Windows PC"
-                                                             : "SendSnap Device");
+                           : (is_windows ? "Windows PC" : "SendSnap Device");
 
     std::memset(out_peer, 0, sizeof(*out_peer));
     CopyStr(out_peer->id, sizeof(out_peer->id), "ble-" + hex12);
@@ -484,10 +491,14 @@ bool DecodeMfgPayload(const std::vector<uint8_t>& data,
     CopyStr(out_peer->ssid, sizeof(out_peer->ssid), ssid);
     CopyStr(out_peer->passphrase, sizeof(out_peer->passphrase), pass);
     CopyStr(out_peer->go_ip, sizeof(out_peer->go_ip), go_ip);
+    if (is_air) {
+      CopyStr(out_peer->air_token, sizeof(out_peer->air_token), "air-" + hex12);
+    }
     return true;
   }
 
-  if (tag == kFormatGenericV3Windows && data.size() >= 14) {
+  if ((tag == kFormatGenericV3Windows || tag == kFormatGenericV3WindowsAir) &&
+      data.size() >= 14) {
     size_t ssid_len = data[1];
     if (ssid_len == 0 || ssid_len > 16 || data.size() < 2 + ssid_len + 12) {
       return false;
@@ -501,6 +512,7 @@ bool DecodeMfgPayload(const std::vector<uint8_t>& data,
     int o4 = static_cast<int>(data[off + 11]) & 0xFF;
     std::string go_ip =
         "192.168." + std::to_string(o3) + "." + std::to_string(o4);
+    const bool is_air = (tag == kFormatGenericV3WindowsAir);
 
     std::memset(out_peer, 0, sizeof(*out_peer));
     CopyStr(out_peer->id, sizeof(out_peer->id), "ble-" + ssid);
@@ -511,6 +523,9 @@ bool DecodeMfgPayload(const std::vector<uint8_t>& data,
     CopyStr(out_peer->ssid, sizeof(out_peer->ssid), ssid);
     CopyStr(out_peer->passphrase, sizeof(out_peer->passphrase), pass);
     CopyStr(out_peer->go_ip, sizeof(out_peer->go_ip), go_ip);
+    if (is_air) {
+      CopyStr(out_peer->air_token, sizeof(out_peer->air_token), "air-" + ssid);
+    }
     return true;
   }
 
@@ -521,7 +536,9 @@ bool DecodeServiceDataPair(const std::vector<uint8_t>& adv,
                            const std::vector<uint8_t>& resp,
                            WinRtP2pDiscoveredPeer* out_peer) {
   if (adv.empty()) return false;
-  if (adv[0] == kFormatLegacyCompact01 && adv.size() >= 21) {
+  if ((adv[0] == kFormatLegacyCompact01 || adv[0] == kFormatLegacyCompactAir11) &&
+      adv.size() >= 21) {
+    const bool is_air = (adv[0] == kFormatLegacyCompactAir11);
     std::string suffix(reinterpret_cast<const char*>(&adv[1]), 4);
     std::string pass(reinterpret_cast<const char*>(&adv[5]), 8);
     int port = ((static_cast<int>(adv[13]) & 0xFF) << 8) |
@@ -529,10 +546,21 @@ bool DecodeServiceDataPair(const std::vector<uint8_t>& adv,
     if (port <= 0) return false;
     std::string hex12 = BytesToHex(&adv[15], 6);
     std::string name = "SendSnap Device";
-    if (resp.size() > 1 && resp[0] == kFormatLegacyCompact01) {
-      std::string decoded(reinterpret_cast<const char*>(&resp[1]),
-                          resp.size() - 1);
-      if (!decoded.empty()) name = decoded;
+    std::string air_token = is_air ? ("air-" + hex12) : "";
+    if (resp.size() > 1) {
+      if (is_air && resp[0] == kFormatLegacyCompactAir11 && resp.size() >= 7) {
+        std::string decoded_tok(reinterpret_cast<const char*>(&resp[1]), 6);
+        if (!decoded_tok.empty()) air_token = decoded_tok;
+        if (resp.size() > 7) {
+          std::string decoded_name(reinterpret_cast<const char*>(&resp[7]),
+                                   resp.size() - 7);
+          if (!decoded_name.empty()) name = decoded_name;
+        }
+      } else if (resp[0] == kFormatLegacyCompact01) {
+        std::string decoded(reinterpret_cast<const char*>(&resp[1]),
+                            resp.size() - 1);
+        if (!decoded.empty()) name = decoded;
+      }
     }
 
     std::memset(out_peer, 0, sizeof(*out_peer));
@@ -544,11 +572,15 @@ bool DecodeServiceDataPair(const std::vector<uint8_t>& adv,
             std::string(kDirectPrefix) + suffix);
     CopyStr(out_peer->passphrase, sizeof(out_peer->passphrase), pass);
     CopyStr(out_peer->go_ip, sizeof(out_peer->go_ip), "192.168.49.1");
+    if (!air_token.empty()) {
+      CopyStr(out_peer->air_token, sizeof(out_peer->air_token), air_token);
+    }
     return true;
   }
 
-  if (adv[0] == kFormatLegacyGeneric02 && adv.size() >= 6 &&
-      resp.size() >= 8 && resp[0] == kFormatLegacyGeneric02) {
+  if ((adv[0] == kFormatLegacyGeneric02 || adv[0] == kFormatLegacyGenericAir12) &&
+      adv.size() >= 6 && resp.size() >= 8 && resp[0] == adv[0]) {
+    const bool is_air = (adv[0] == kFormatLegacyGenericAir12);
     int port = ((static_cast<int>(adv[1]) & 0xFF) << 8) |
                (static_cast<int>(adv[2]) & 0xFF);
     int o3 = static_cast<int>(adv[3]) & 0xFF;
@@ -576,6 +608,9 @@ bool DecodeServiceDataPair(const std::vector<uint8_t>& adv,
     CopyStr(out_peer->ssid, sizeof(out_peer->ssid), ssid);
     CopyStr(out_peer->passphrase, sizeof(out_peer->passphrase), pass);
     CopyStr(out_peer->go_ip, sizeof(out_peer->go_ip), go_ip);
+    if (is_air) {
+      CopyStr(out_peer->air_token, sizeof(out_peer->air_token), "air-" + hex12);
+    }
     return true;
   }
 
@@ -841,11 +876,12 @@ void WinRtP2p_GetStatus(WinRtP2pStatus* out_status) {
 void WinRtP2p_StartAdvertising(const char* device_id,
                                const char* /*device_name*/,
                                int port,
-                               const char* /*air_token*/,
+                               const char* air_token,
                                WinRtP2pHotspotResult* out_result) {
   if (out_result == nullptr) return;
   std::memset(out_result, 0, sizeof(*out_result));
   out_result->port = port > 0 ? port : 53318;
+  const bool is_air = (air_token != nullptr && air_token[0] != '\0');
 
   EnsureWinRtThreadInitialized();
 
@@ -992,7 +1028,7 @@ void WinRtP2p_StartAdvertising(const char* device_id,
       state.active_passphrase = requested_pass;
       state.active_go_ip = resolved_ip;
       StartBleBeaconLocked(state, dev_id_str, out_result->port, actual_ssid,
-                           requested_pass, resolved_ip);
+                           requested_pass, resolved_ip, is_air);
     }
 
     out_result->success = true;
