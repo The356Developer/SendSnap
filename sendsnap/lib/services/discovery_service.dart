@@ -60,6 +60,28 @@ class DiscoveryService {
     return true;
   }
 
+  /// Resolves the best reachable IPv4 address for a peer that sent a UDP packet.
+  /// Always prefers the actual UDP source address ([datagramAddress]) when it is
+  /// a valid IPv4 address, because multi-adapter hosts (e.g. Ethernet + Wi-Fi)
+  /// may report a different interface's IP inside their JSON payload.
+  static String resolveSenderIp({
+    required String payloadIp,
+    required String datagramAddress,
+  }) {
+    final trimmedDatagram = datagramAddress.trim();
+    if (trimmedDatagram.isNotEmpty &&
+        trimmedDatagram != '0.0.0.0' &&
+        !trimmedDatagram.startsWith('127.') &&
+        !trimmedDatagram.contains(':')) {
+      return trimmedDatagram;
+    }
+    final trimmedPayload = payloadIp.trim();
+    if (trimmedPayload.isNotEmpty && trimmedPayload != '0.0.0.0') {
+      return trimmedPayload;
+    }
+    return trimmedDatagram;
+  }
+
   /// Determines whether this node should reply with a unicast ANNOUNCE to an
   /// incoming DISCOVER packet (either actively receiving, or in standby for a paired peer).
   static bool shouldReplyToDiscover({
@@ -390,16 +412,16 @@ class DiscoveryService {
       // Ignore our own broadcast / looped-back multicast packets
       final senderAddr = datagram.address.address;
       if (_myDevice != null &&
-          (device.id == _myDevice!.id ||
-              _localIps.contains(senderAddr) ||
-              (device.ip.isNotEmpty &&
-                  device.ip != '0.0.0.0' &&
-                  _localIps.contains(device.ip)))) {
+          (device.id == _myDevice!.id || _localIps.contains(senderAddr))) {
         return;
       }
 
-      final verifiedIp =
-          (device.ip.isEmpty || device.ip == '0.0.0.0') ? senderAddr : device.ip;
+      // Always prefer the real UDP source IP that actually reached us over this
+      // network so multi-adapter PCs work automatically without manual IP entry.
+      final verifiedIp = resolveSenderIp(
+        payloadIp: device.ip,
+        datagramAddress: senderAddr,
+      );
 
       final updatedDevice = device.copyWith(
         ip: verifiedIp,
@@ -412,9 +434,10 @@ class DiscoveryService {
         final airData = json['air'] as Map<String, dynamic>?;
         if (airData != null) {
           final parsed = AirGrabSession.fromJson(airData);
-          final senderIp = (parsed.sender.ip.isEmpty || parsed.sender.ip == '0.0.0.0')
-              ? verifiedIp
-              : parsed.sender.ip;
+          final senderIp = resolveSenderIp(
+            payloadIp: parsed.sender.ip,
+            datagramAddress: verifiedIp,
+          );
           final ttlMs = (json['ttlMs'] as num?)?.toInt();
           final normalized = parsed.copyWith(
             sender: parsed.sender.copyWith(

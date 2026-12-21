@@ -247,6 +247,68 @@ class NetworkDiagnosticsSheet extends StatelessWidget {
                                     ),
                                 ],
                               ),
+                              if (hasLan && devProv.localIps.length > 1) ...[
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: devProv.localIps
+                                      .skip(1)
+                                      .map(
+                                        (altIp) => GestureDetector(
+                                          onTap: () {
+                                            Clipboard.setData(
+                                              ClipboardData(text: altIp),
+                                            );
+                                            HapticFeedback.selectionClick();
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              const SnackBar(
+                                                content: Text(
+                                                  'IP address copied!',
+                                                ),
+                                                duration: Duration(seconds: 1),
+                                              ),
+                                            );
+                                          },
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 9,
+                                              vertical: 4,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: (isDark
+                                                      ? Colors.white
+                                                      : Colors.black)
+                                                  .withValues(alpha: 0.06),
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  BidiHelper.isolate(altIp),
+                                                  style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: textSecondary,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 4),
+                                                Icon(
+                                                  Icons.copy_rounded,
+                                                  size: 11,
+                                                  color: textSecondary,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
+                                ),
+                              ],
                               if (Platform.isAndroid || Platform.isWindows) ...[
                                 const SizedBox(height: 14),
                                 _buildQuickActionsRow(isDark, textPrimary),

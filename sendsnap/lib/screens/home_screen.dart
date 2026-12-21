@@ -1642,7 +1642,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     fit: BoxFit.scaleDown,
                                     alignment: AlignmentDirectional.centerStart,
                                     child: Text(
-                                      BidiHelper.isolate(devProv.localIp!),
+                                      devProv.localIps.length > 1
+                                          ? '${BidiHelper.isolate(devProv.localIp!)} • +${devProv.localIps.length - 1}'
+                                          : BidiHelper.isolate(devProv.localIp!),
                                       maxLines: 1,
                                       softWrap: false,
                                       style: TextStyle(

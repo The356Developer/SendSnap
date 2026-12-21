@@ -31,6 +31,49 @@ void main() {
       expect(NetworkInfoService.isValidLanInterface('wlan0', '127.0.0.1'), isFalse);
       expect(NetworkInfoService.isValidLanInterface('wlan0', '169.254.1.2'), isFalse);
     });
+
+    test('prioritizes Wi-Fi over Ethernet, hotspot, and other adapters', () {
+      expect(NetworkInfoService.interfacePriority('Wi-Fi'), lessThan(NetworkInfoService.interfacePriority('Ethernet')));
+      expect(NetworkInfoService.interfacePriority('wlan0'), lessThan(NetworkInfoService.interfacePriority('eth0')));
+      expect(NetworkInfoService.interfacePriority('Ethernet'), lessThan(NetworkInfoService.interfacePriority('Local Area Connection* 10')));
+      expect(NetworkInfoService.interfacePriority('Local Area Connection* 10'), lessThan(NetworkInfoService.interfacePriority('custom0')));
+    });
+  });
+
+  group('DiscoveryService.resolveSenderIp', () {
+    test('prefers actual UDP datagram source IP over multi-adapter payload IP', () {
+      expect(
+        DiscoveryService.resolveSenderIp(
+          payloadIp: '192.168.1.3',
+          datagramAddress: '192.168.0.46',
+        ),
+        '192.168.0.46',
+      );
+    });
+
+    test('falls back to payload IP when datagram address is unusable', () {
+      expect(
+        DiscoveryService.resolveSenderIp(
+          payloadIp: '192.168.0.46',
+          datagramAddress: '0.0.0.0',
+        ),
+        '192.168.0.46',
+      );
+      expect(
+        DiscoveryService.resolveSenderIp(
+          payloadIp: '192.168.0.46',
+          datagramAddress: '127.0.0.1',
+        ),
+        '192.168.0.46',
+      );
+      expect(
+        DiscoveryService.resolveSenderIp(
+          payloadIp: '192.168.0.46',
+          datagramAddress: '::1',
+        ),
+        '192.168.0.46',
+      );
+    });
   });
 
   group('NearbyDevice JSON serialization & backward compatibility', () {

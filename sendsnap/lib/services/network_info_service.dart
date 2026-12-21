@@ -111,15 +111,30 @@ class NetworkInfoService {
     return true;
   }
 
-  static bool _isPrimaryWifiOrLanName(String lowerName) {
+  static bool _isWifiName(String lowerName) {
     return lowerName.startsWith('wlan') ||
-        lowerName.startsWith('eth') ||
-        lowerName.startsWith('en') ||
         lowerName.startsWith('wl') ||
         lowerName.contains('wi-fi') ||
         lowerName.contains('wifi') ||
-        lowerName.contains('ethernet') ||
         lowerName.contains('wlan');
+  }
+
+  static bool _isPrimaryWifiOrLanName(String lowerName) {
+    return _isWifiName(lowerName) ||
+        lowerName.startsWith('eth') ||
+        lowerName.startsWith('en') ||
+        lowerName.contains('ethernet');
+  }
+
+  /// Ranks LAN interface names so active Wi-Fi adapters are preferred over
+  /// Ethernet or secondary/virtualized adapters when picking the primary IP
+  /// (all valid interfaces are still returned for multi-subnet broadcast & QR).
+  static int interfacePriority(String interfaceName) {
+    final lower = interfaceName.toLowerCase();
+    if (_isHotspotOrP2pName(lower)) return 2;
+    if (_isWifiName(lower)) return 0;
+    if (_isPrimaryWifiOrLanName(lower)) return 1;
+    return 3;
   }
 
   static bool _isHotspotOrP2pName(String lowerName) {
@@ -163,7 +178,8 @@ class NetworkInfoService {
       return _cachedInterfaces!;
     }
 
-    final primary = <NetworkInterface>[];
+    final wifi = <NetworkInterface>[];
+    final ethernet = <NetworkInterface>[];
     final hotspot = <NetworkInterface>[];
     final other = <NetworkInterface>[];
 
@@ -179,11 +195,13 @@ class NetworkInfoService {
         );
         if (!hasValidIp) continue;
 
-        final lower = iface.name.toLowerCase();
-        if (_isHotspotOrP2pName(lower)) {
+        final priority = interfacePriority(iface.name);
+        if (priority == 0) {
+          wifi.add(iface);
+        } else if (priority == 1) {
+          ethernet.add(iface);
+        } else if (priority == 2) {
           hotspot.add(iface);
-        } else if (_isPrimaryWifiOrLanName(lower)) {
-          primary.add(iface);
         } else {
           other.add(iface);
         }
@@ -192,7 +210,7 @@ class NetworkInfoService {
       debugPrint('[NetworkInfo] getLanInterfaces error: $e');
     }
 
-    final ordered = [...primary, ...hotspot, ...other];
+    final ordered = [...wifi, ...ethernet, ...hotspot, ...other];
     _cachedInterfaces = ordered;
     _cacheTimestamp = now;
     return ordered;
