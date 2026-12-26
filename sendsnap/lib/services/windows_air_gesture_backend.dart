@@ -21,12 +21,15 @@ typedef RawHandFrameCallback = void Function({
 /// `hand_detection`'s background isolate, and emits normalized `0.0..1.0`
 /// coordinates compatible with [AirGestureClassifier].
 class WindowsAirGestureBackend {
-  static const int _targetIntervalMs = 80;
+  static const int _activeIntervalMs = 90;
+  static const int _idleIntervalMs = 200;
+  static const int _activeGraceMs = 1500;
   static const int _maxConsecutiveFailures = 30;
   static const int _maxCameraIndices = 5;
   static const int _probeFrameAttempts = 10;
   static const int _probeTimeoutMs = 1500;
-  static const int _preferredWidth = 640;
+  static const int _preferredWidth = 320;
+  static const int _preferredHeight = 240;
 
   hd.HandDetector? _detector;
   cv.VideoCapture? _capture;
@@ -34,6 +37,7 @@ class WindowsAirGestureBackend {
   Future<bool>? _probeFuture;
 
   bool? _cachedSupported;
+  (int index, int? backend)? _cachedCamera;
   bool _isStarting = false;
   bool _isRunning = false;
   bool _isDisposed = false;
@@ -54,11 +58,14 @@ class WindowsAirGestureBackend {
         '${Directory.systemTemp.path}${Platform.pathSeparator}sendsnap_air_gesture.log',
       );
       final line = '${DateTime.now().toIso8601String()} $message\n';
-      if (reset) {
-        logFile.writeAsStringSync(line, flush: true);
-      } else {
-        logFile.writeAsStringSync(line, mode: FileMode.append, flush: true);
-      }
+      unawaited(
+        logFile
+            .writeAsString(
+              line,
+              mode: reset ? FileMode.write : FileMode.append,
+            )
+            .catchError((_) => logFile),
+      );
     } catch (_) {}
   }
 
@@ -78,6 +85,7 @@ class WindowsAirGestureBackend {
       detectorConf: 0.4,
       minLandmarkScore: 0.4,
       enableTracking: true,
+      performanceConfig: const hd.PerformanceConfig.xnnpack(numThreads: 2),
     );
     return detector;
   }
@@ -214,6 +222,7 @@ class WindowsAirGestureBackend {
     void Function(Object error)? onError,
   }) async {
     int consecutiveFailures = 0;
+    int lastHandSeenMs = 0;
 
     while (_isRunning && token == _sessionToken) {
       final frameStartMs = DateTime.now().millisecondsSinceEpoch;
@@ -238,7 +247,7 @@ class WindowsAirGestureBackend {
             break;
           }
           await Future<void>.delayed(
-            const Duration(milliseconds: _targetIntervalMs),
+            const Duration(milliseconds: _idleIntervalMs),
           );
           continue;
         }
@@ -253,23 +262,27 @@ class WindowsAirGestureBackend {
 
         cv.Mat working = readMat;
         if (working.channels == 4) {
-          bgrFrame = cv.cvtColor(working, cv.COLOR_BGRA2BGR);
+          bgrFrame = await cv.cvtColorAsync(working, cv.COLOR_BGRA2BGR);
           working = bgrFrame;
         } else if (working.channels == 1) {
-          bgrFrame = cv.cvtColor(working, cv.COLOR_GRAY2BGR);
+          bgrFrame = await cv.cvtColorAsync(working, cv.COLOR_GRAY2BGR);
           working = bgrFrame;
         }
+
+        if (!_isRunning || token != _sessionToken) break;
 
         if (working.cols > _preferredWidth) {
           final scaledHeight =
               (working.rows * _preferredWidth / working.cols).round().clamp(1, 2048);
-          resizedFrame = cv.resize(
+          resizedFrame = await cv.resizeAsync(
             working,
             (_preferredWidth, scaledHeight),
             interpolation: cv.INTER_LINEAR,
           );
           working = resizedFrame;
         }
+
+        if (!_isRunning || token != _sessionToken) break;
 
         // Mirror horizontally to match front-facing selfie camera orientation.
         mirrored = await cv.flipAsync(working, 1);
@@ -291,15 +304,20 @@ class WindowsAirGestureBackend {
           fallbackWidth: mirrored.cols,
           fallbackHeight: mirrored.rows,
         );
-        if (landmarks.length >= 21 && !_loggedFirstHand) {
-          _loggedFirstHand = true;
-          _log('Hand landmarks detected! score=${hand?.score}');
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final detected = landmarks.length >= 21;
+        if (detected) {
+          lastHandSeenMs = nowMs;
+          if (!_loggedFirstHand) {
+            _loggedFirstHand = true;
+            _log('Hand landmarks detected! score=${hand?.score}');
+          }
         }
 
         onFrame(
-          detected: landmarks.length >= 21,
+          detected: detected,
           landmarks: landmarks,
-          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          timestampMs: nowMs,
         );
       } catch (e) {
         if (!_isRunning || token != _sessionToken) break;
@@ -319,8 +337,13 @@ class WindowsAirGestureBackend {
 
       if (!_isRunning || token != _sessionToken) break;
 
-      final elapsedMs = DateTime.now().millisecondsSinceEpoch - frameStartMs;
-      final remainingMs = _targetIntervalMs - elapsedMs;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final isRecentlyActive =
+          lastHandSeenMs > 0 && (nowMs - lastHandSeenMs) <= _activeGraceMs;
+      final targetIntervalMs =
+          isRecentlyActive ? _activeIntervalMs : _idleIntervalMs;
+      final elapsedMs = nowMs - frameStartMs;
+      final remainingMs = targetIntervalMs - elapsedMs;
       if (remainingMs > 0) {
         await Future<void>.delayed(Duration(milliseconds: remainingMs));
       }
@@ -366,7 +389,40 @@ class WindowsAirGestureBackend {
     return normalized;
   }
 
+  void _configureCaptureResolution(cv.VideoCapture cap) {
+    try {
+      cap.set(cv.CAP_PROP_FRAME_WIDTH, _preferredWidth.toDouble());
+      cap.set(cv.CAP_PROP_FRAME_HEIGHT, _preferredHeight.toDouble());
+    } catch (_) {}
+  }
+
   Future<cv.VideoCapture?> _openCapture({int? token}) async {
+    // Fast path: reuse the previously verified (index, backend) to avoid a
+    // multi-second full device probe on every resume / session restart.
+    final cached = _cachedCamera;
+    if (cached != null) {
+      cv.VideoCapture? cap;
+      try {
+        cap = cached.$2 != null
+            ? await cv.VideoCaptureAsync.fromDeviceAsync(
+                cached.$1,
+                apiPreference: cached.$2!,
+              )
+            : await cv.VideoCaptureAsync.fromDeviceAsync(cached.$1);
+        if (cap.isOpened) {
+          _configureCaptureResolution(cap);
+          _activeCameraInfo = 'index=${cached.$1} backend=${cached.$2} (cached)';
+          _log('Reopened cached camera $_activeCameraInfo');
+          return cap;
+        }
+        _disposeCapture(cap);
+      } catch (e) {
+        _disposeCapture(cap);
+        _log('Cached camera reopen failed, falling back to full probe: $e');
+      }
+      _cachedCamera = null;
+    }
+
     final List<int?> backends = Platform.isWindows
         ? <int?>[cv.CAP_DSHOW, cv.CAP_MSMF, null]
         : (Platform.isLinux ? <int?>[cv.CAP_V4L2, null] : <int?>[null]);
@@ -398,6 +454,7 @@ class WindowsAirGestureBackend {
             continue;
           }
 
+          _configureCaptureResolution(cap);
           final probe = await _probeFirstFrame(cap, token: token);
           if (_isDisposed || (token != null && token != _sessionToken)) {
             _disposeCapture(cap);
@@ -413,6 +470,7 @@ class WindowsAirGestureBackend {
           }
 
           if (probe.channels >= 3 && probe.hasVariance) {
+            _cachedCamera = (index, backend);
             _activeCameraInfo = 'index=$index backend=$backend';
             _log(
               'Selected camera index=$index backend=$backend ch=${probe.channels}',
@@ -451,6 +509,8 @@ class WindowsAirGestureBackend {
             )
           : await cv.VideoCaptureAsync.fromDeviceAsync(fallback.$1);
       if (cap.isOpened) {
+        _configureCaptureResolution(cap);
+        _cachedCamera = fallback;
         _activeCameraInfo =
             'index=${fallback.$1} backend=${fallback.$2} (fallback)';
         _log('Opened fallback camera $_activeCameraInfo');

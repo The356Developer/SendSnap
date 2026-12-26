@@ -29,6 +29,7 @@ class DiscoveryService {
   bool _isPassive = false;
   bool _running = false;
   bool _isSweeping = false;
+  DateTime? _lastSweepAt;
   bool _isCleaningUp = false;
   bool _isRebinding = false;
   int _consecutiveSendFailures = 0;
@@ -361,13 +362,17 @@ class DiscoveryService {
     _sweepTimer?.cancel();
     if (!_isReceiver) {
       final sweepInterval = _isPassive
-          ? const Duration(seconds: 20)
-          : const Duration(seconds: 8);
+          ? const Duration(seconds: 25)
+          : const Duration(seconds: 10);
       _sweepTimer = Timer.periodic(sweepInterval, (_) {
         if (!_running || _isReceiver) return;
-        if (!_isPassive || _discoveredDevices.isEmpty) {
-          _performSubnetSweep();
+        if (_isPassive && _discoveredDevices.isNotEmpty) return;
+        if (_discoveredDevices.isNotEmpty &&
+            _lastSweepAt != null &&
+            DateTime.now().difference(_lastSweepAt!).inSeconds < 30) {
+          return;
         }
+        _performSubnetSweep();
       });
     }
   }
@@ -662,6 +667,7 @@ class DiscoveryService {
   Future<void> _performSubnetSweep() async {
     if (_isSweeping || _myDevice == null || !_running) return;
     _isSweeping = true;
+    _lastSweepAt = DateTime.now();
 
     try {
       final ips = await NetworkInfoService.getLocalIpAddresses();
@@ -686,7 +692,7 @@ class DiscoveryService {
       if (targetIps.isEmpty) return;
 
       int cursor = 0;
-      const workerCount = 64;
+      const workerCount = 32;
       final effectiveWorkers =
           targetIps.length < workerCount ? targetIps.length : workerCount;
 

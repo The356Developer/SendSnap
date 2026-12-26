@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import '../config/constants.dart';
 
@@ -25,10 +27,14 @@ class AmbientBackground extends StatelessWidget {
     return Stack(
       children: [
         Positioned.fill(
-          child: ColoredBox(
-            color: paperColor,
-            child: CustomPaint(
-              painter: _SketchbookPaperPainter(isDark: effectiveDark),
+          child: RepaintBoundary(
+            child: ColoredBox(
+              color: paperColor,
+              child: CustomPaint(
+                isComplex: true,
+                willChange: false,
+                painter: _SketchbookPaperPainter(isDark: effectiveDark),
+              ),
             ),
           ),
         ),
@@ -64,18 +70,29 @@ class _SketchbookPaperPainter extends CustomPainter {
       bottomWashPaint,
     );
 
-    // 2. Architect sketchbook dot-grid
+    // 2. Architect sketchbook dot-grid batched into a single drawRawPoints call
+    const double step = 26.0;
+    final int cols = ((size.width - 14.0) / step).floor() + 1;
+    final int rows = ((size.height - 14.0) / step).floor() + 1;
+    if (cols <= 0 || rows <= 0) return;
+
+    final points = Float32List(cols * rows * 2);
+    int idx = 0;
+    for (int c = 0; c < cols; c++) {
+      final double x = 14.0 + c * step;
+      for (int r = 0; r < rows; r++) {
+        points[idx++] = x;
+        points[idx++] = 14.0 + r * step;
+      }
+    }
+
     final dotPaint = Paint()
       ..color = (isDark ? Colors.white : AppColors.ink)
           .withValues(alpha: isDark ? 0.07 : 0.08)
-      ..style = PaintingStyle.fill;
+      ..strokeWidth = 2.3
+      ..strokeCap = StrokeCap.round;
 
-    const double step = 26.0;
-    for (double x = 14.0; x < size.width; x += step) {
-      for (double y = 14.0; y < size.height; y += step) {
-        canvas.drawCircle(Offset(x, y), 1.15, dotPaint);
-      }
-    }
+    canvas.drawRawPoints(ui.PointMode.points, points, dotPaint);
   }
 
   @override
