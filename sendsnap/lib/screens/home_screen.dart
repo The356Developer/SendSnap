@@ -3091,6 +3091,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         !_airGestureService.isRunning &&
         !_isAirTrackingStarting &&
         !_airCameraDenied &&
+        !_airGestureService.hasNoDesktopCamera &&
         retryAllowed) {
       unawaited(_startBackgroundAirTracking());
     } else if (!shouldTrack &&
@@ -3102,6 +3103,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _startBackgroundAirTracking() async {
     if (_isAirTrackingStarting || _airGestureService.isRunning) return;
+    if ((Platform.isWindows || Platform.isLinux) &&
+        _airGestureService.hasNoDesktopCamera) {
+      return;
+    }
     _isAirTrackingStarting = true;
     _desktopAirError = null;
     if (mounted && (Platform.isWindows || Platform.isLinux)) {
@@ -3164,7 +3169,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         } else {
           _desktopAirError = _airGestureService.lastDesktopError ??
               'Webcam could not be started.';
-          _scheduleDesktopAirRetry();
+          if (!_airGestureService.hasNoDesktopCamera) {
+            _scheduleDesktopAirRetry();
+          } else {
+            _airRetryTimer?.cancel();
+          }
         }
       } else if (started) {
         _desktopAirError = null;
@@ -3615,6 +3624,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     const SizedBox(width: 8),
                     GestureDetector(
                       onTap: () {
+                        _airGestureService.resetDesktopCameraCache();
+                        _desktopAirError = null;
                         _airRetryNotBefore = null;
                         _airRetryTimer?.cancel();
                         _syncBackgroundAirTracking(devProv, transProv);

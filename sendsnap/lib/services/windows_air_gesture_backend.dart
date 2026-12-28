@@ -52,8 +52,16 @@ class WindowsAirGestureBackend {
   bool _loggedFirstHand = false;
 
   bool get isRunning => _isRunning;
+  bool get hasNoCamera => _cachedSupported == false;
   String? get lastError => _lastError;
   String? get activeCameraInfo => _activeCameraInfo;
+
+  /// Clears the cached camera availability result so the next check or start
+  /// probes devices again (e.g. after the user plugs in a webcam).
+  void resetSupportCache() {
+    _cachedSupported = null;
+    _cachedCamera = null;
+  }
 
   void _log(String message, {bool reset = false}) {
     debugPrint('[WindowsAirGestureBackend] $message');
@@ -94,10 +102,16 @@ class WindowsAirGestureBackend {
     return detector;
   }
 
-  Future<bool> isSupported() async {
+  Future<bool> isSupported({bool forceRefresh = false}) async {
     if (_isDisposed) return false;
-    if (_isRunning || _isStarting || _cachedSupported == true) {
+    if (_isRunning || _isStarting) {
       return true;
+    }
+    if (forceRefresh) {
+      _cachedSupported = null;
+      _cachedCamera = null;
+    } else if (_cachedSupported != null) {
+      return _cachedSupported!;
     }
     if (_probeFuture != null) {
       return await _probeFuture!;
@@ -130,8 +144,12 @@ class WindowsAirGestureBackend {
       if (result != null) {
         _cachedCamera = (result.$1, result.$2);
         _cachedSupported = true;
+        _lastError = null;
         return true;
       }
+      _cachedSupported = false;
+      _lastError =
+          'No webcam detected on this device';
       return false;
     } catch (e) {
       debugPrint('[WindowsAirGestureBackend] isSupported error: $e');
@@ -149,6 +167,19 @@ class WindowsAirGestureBackend {
       try {
         await _probeFuture;
       } catch (_) {}
+    }
+
+    // Check camera availability BEFORE loading the TFLite HandDetector models
+    // so PCs without a webcam never spin up XNNPACK or repeatedly probe OS APIs.
+    if (_cachedSupported == false) {
+      _lastError ??= 'No webcam detected on this device';
+      return false;
+    }
+    if (_cachedSupported == null) {
+      final supported = await isSupported();
+      if (!supported || _isDisposed) {
+        return false;
+      }
     }
 
     await stop();
@@ -521,8 +552,9 @@ void _captureIsolateMain(_CaptureIsolateConfig cfg) {
     onLog: log,
   );
 
-  if (opened == null) {
-    // DirectShow/MSMF/V4L2 may still be releasing the device after a recent stop.
+  if (opened == null && cfg.cachedIndex != null) {
+    // Only retry a full probe after a brief pause when reopening a previously
+    // working camera (DirectShow/MSMF/V4L2 may still be releasing the device).
     sleep(const Duration(milliseconds: 300));
     opened = _openCaptureSync(
       isWindows: cfg.isWindows,

@@ -143,11 +143,19 @@ class AirGestureService {
   bool get isRunning => _usesDesktopBackend
       ? (_windowsBackend?.isRunning ?? false)
       : _isRunning;
+  bool get hasNoDesktopCamera =>
+      _usesDesktopBackend && (_windowsBackend?.hasNoCamera ?? false);
   String? get lastDesktopError => _windowsBackend?.lastError;
   String? get activeDesktopCameraInfo => _windowsBackend?.activeCameraInfo;
   bool get _usesDesktopBackend => Platform.isWindows || Platform.isLinux;
 
-  Future<bool> isSupported() async {
+  void resetDesktopCameraCache() {
+    if (_usesDesktopBackend) {
+      _windowsBackend?.resetSupportCache();
+    }
+  }
+
+  Future<bool> isSupported({bool forceRefresh = false}) async {
     if (Platform.isAndroid) {
       try {
         final supported = await _methodChannel.invokeMethod<bool>('isSupported');
@@ -160,7 +168,7 @@ class AirGestureService {
     if (_usesDesktopBackend) {
       try {
         final backend = _windowsBackend ??= WindowsAirGestureBackend();
-        return await backend.isSupported();
+        return await backend.isSupported(forceRefresh: forceRefresh);
       } catch (e) {
         debugPrint('[AirGestureService] Desktop isSupported error: $e');
         return false;
